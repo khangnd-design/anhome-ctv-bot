@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anhome-ctv-bot"
+version = "0.1.0"
+description = "End-to-end CTV rental automation & AI chatbot for Anhome / Nhatrovn.vn"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "jinja2>=3.1.4",
+    "python-multipart>=0.0.12",
+    "playwright>=1.48.0",
+    "sqlalchemy>=2.0.36",
+    "aiosqlite>=0.20.0",
+    "apscheduler>=3.10.4",
+    "httpx>=0.27.2",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "pyyaml>=6.0.2",
+    "pillow>=11.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["app", "app.*", "config"]
+
+[tool.setuptools.package-data]
+app = ["web/templates/*.html"]
+config = ["selectors.yaml"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]

@@ -1,0 +1,1078 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import random
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+from uuid import uuid4
+
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeout
+from playwright.async_api import expect
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.db.models import BotSettings, Conversation, Lead, Message, PlatformStatus, PostQueue, Room
+from app.services.caption_processor import create_unique_image_variant, replace_contact_info
+from app.services.group_router import (
+    classify_fb_group,
+    clean_scraped_group_title,
+    load_group_meta,
+    summarize_group_buckets,
+)
+from app.services.llm_provider import LLMService, ManualInterventionRequired
+from app.services.room_context import get_passive_room_context
+from app.services.rental_trigger import matches_rental_trigger, split_trigger_keywords
+from app.services.room_matcher import rank_matching_rooms
+from app.workers.browser_manager import BrowserManager, update_platform_status
+from app.workers.messenger_dom import FIND_REQUEST_ACCEPT, READ_THREAD, SCAN_THREADS
+
+logger = logging.getLogger(__name__)
+MESSENGER_URL = re.compile(r"https://(?:web\.|www\.)?facebook\.com/messages/.*", re.IGNORECASE)
+
+
+def _thread_id(url: str) -> str:
+    if not MESSENGER_URL.fullmatch(url):
+        return ""
+    match = re.fullmatch(
+        r"/messages/(?:(?:archived|requests|filtered)/)?(?:e2ee/)?t/([\w.-]+)/?", urlsplit(url).path
+    )
+    return match[1] if match else ""
+
+
+class _StopMessenger(Exception):
+    """Stop the whole poll when the account or operator needs attention."""
+
+
+GROUP_URL = re.compile(
+    r"https://(?:(?:www|m|web)\.)?facebook\.com/groups/([\w-][\w.-]*)/?(?:[?#].*)?",
+    re.IGNORECASE,
+)
+
+
+async def human_type(locator, text: str) -> None:
+    await locator.click()
+    for chunk in text.split("\n"):
+        if chunk:
+            await locator.type(chunk, delay=random.randint(8, 18))
+        await locator.press("Shift+Enter")
+
+
+async def _find_matching_rooms(
+    session: AsyncSession, area: str = "", budget_vnd: int = 0, query_text: str = ""
+) -> list[dict]:
+    stmt = select(Room).where(Room.status == "available").order_by(Room.created_at.desc(), Room.id.desc())
+    rooms = list((await session.scalars(stmt)).all())
+    return rank_matching_rooms(rooms, query_text=query_text, area=area, budget_vnd=budget_vnd)
+
+
+class FacebookWorker:
+    def __init__(self, manager: BrowserManager) -> None:
+        self.manager = manager
+        self._publish_lock = asyncio.Lock()
+
+    async def scrape_source_groups(self, session: AsyncSession, llm: LLMService) -> int:
+        cfg = await session.get(BotSettings, 1)
+        if cfg is None or cfg.emergency_paused:
+            return 0
+
+        source_groups: list[str] = json.loads(cfg.source_fb_groups_json or "[]")
+        target_groups: list[str] = json.loads(cfg.target_fb_groups_json or "[]")
+        if not source_groups:
+            return 0
+
+        selectors = settings.load_selectors().get("facebook_group", {})
+        created_rooms = 0
+
+        for group_url in source_groups:
+            page = await self.manager.get_page("facebook", group_url)
+            if await self.manager.detect_login_wall(page, selectors.get("login_wall_indicators", [])):
+                await update_platform_status(
+                    session, "facebook", "needs_attention", "Facebook yêu cầu đăng nhập lại hoặc checkpoint."
+                )
+                return created_rooms
+
+            await update_platform_status(session, "facebook", "ready", "Đang kết nối Facebook ổn định")
+            articles = page.locator(selectors.get("post_article", "div[role='article']"))
+            count = min(await articles.count(), 8)
+
+            for idx in range(count):
+                article = articles.nth(idx)
+                try:
+                    raw_text = (await article.inner_text()).strip()
+                except Exception:
+                    continue
+                if len(raw_text) < 40:
+                    continue
+
+                post_id = hashlib.sha256(f"{group_url}:{raw_text[:200]}".encode("utf-8")).hexdigest()[:24]
+                existing = (
+                    await session.execute(select(Room).where(Room.source_post_id == post_id))
+                ).scalar_one_or_none()
+                if existing is not None:
+                    continue
+
+                try:
+                    parsed = await llm.parse_and_spin_room(
+                        raw_text,
+                        cfg.ctv_phone,
+                        ctv_name=cfg.ctv_name,
+                        replace_name=cfg.auto_replace_contact_name,
+                    )
+                except ManualInterventionRequired as exc:
+                    await update_platform_status(session, "muse_web", "needs_attention", str(exc))
+                    return created_rooms
+                except Exception:
+                    parsed_caption = replace_contact_info(
+                        raw_text,
+                        cfg.ctv_phone,
+                        ctv_name=cfg.ctv_name,
+                        replace_name=cfg.auto_replace_contact_name,
+                    )
+                    parsed = None
+                else:
+                    parsed_caption = parsed.spun_caption
+
+                room = Room(
+                    source_post_id=post_id,
+                    source_group_url=group_url,
+                    region=parsed.region if parsed else "Hồ Chí Minh",
+                    district=parsed.district if parsed else "",
+                    price_vnd=parsed.price_vnd if parsed else 0,
+                    raw_caption=raw_text,
+                    spun_caption=parsed_caption,
+                    image_paths_json="[]",
+                    amenities_json=json.dumps(parsed.amenities if parsed else [], ensure_ascii=False),
+                )
+                session.add(room)
+                await session.flush()
+                created_rooms += 1
+
+                # Queue posts for each target group with randomized stagger
+                delay_min = 0
+                for target_url in target_groups:
+                    delay_min += random.randint(cfg.min_delay_minutes, max(cfg.min_delay_minutes, cfg.max_delay_minutes))
+                    queue_item = PostQueue(
+                        room_id=room.id,
+                        target_group_url=target_url,
+                        caption_to_post=parsed_caption,
+                        image_paths_json=room.image_paths_json,
+                        scheduled_at=datetime.now() + timedelta(minutes=delay_min),
+                        status="approved" if cfg.auto_post_groups else "pending_approval",
+                    )
+                    session.add(queue_item)
+
+            await session.commit()
+        return created_rooms
+
+    async def publish_due_posts(self, session: AsyncSession) -> int:
+        async with self._publish_lock:
+            cfg = await session.get(BotSettings, 1, populate_existing=True)
+            if not cfg or not cfg.auto_post_groups or cfg.emergency_paused:
+                return 0
+            item = await session.scalar(
+                select(PostQueue)
+                .where(PostQueue.status == "approved", PostQueue.scheduled_at <= datetime.now())
+                .order_by(PostQueue.scheduled_at, PostQueue.id)
+                .limit(1)
+            )
+            if item is None:
+                return 0
+            ok, _ = await self._publish_single_post(session, item, cfg, require_auto_post=True)
+            return int(ok)
+
+    async def sync_target_group_names(self, session: AsyncSession, max_groups: int = 250) -> dict[str, Any]:
+        """Refresh unknown or polluted cached Facebook group titles."""
+        async with self._publish_lock:
+            cfg = await session.get(BotSettings, 1, populate_existing=True)
+            if cfg is None:
+                return {"ok": False, "updated": 0, "total": 0, "remaining": 0, "message": "Chưa có cấu hình bot."}
+            urls: list[str] = json.loads(cfg.target_fb_groups_json or "[]")
+            try:
+                cached_names = json.loads(cfg.target_fb_group_meta_json or "{}")
+            except json.JSONDecodeError:
+                cached_names = {}
+            cached_names = (
+                {str(k): str(v) for k, v in cached_names.items()} if isinstance(cached_names, dict) else {}
+            )
+            meta = load_group_meta(cfg.target_fb_group_meta_json)
+            cfg.target_fb_group_meta_json = json.dumps(meta, ensure_ascii=False)
+            unknown_urls = [
+                url for url in urls if classify_fb_group(url, cached_names.get(url, "")).bucket == "unknown"
+            ][:max_groups]
+            if not unknown_urls:
+                await session.commit()
+                return {
+                    "ok": True,
+                    "updated": 0,
+                    "total": len(urls),
+                    "remaining": 0,
+                    "message": f"Đã lưu {len(urls)} nhóm — tất cả nhóm đã có tên.",
+                    "summary": summarize_group_buckets(urls, meta),
+                }
+
+            selectors = settings.load_selectors().get("facebook_group", {})
+            channel = cfg.fb_browser_channel or "chrome"
+            updated = 0
+            for url in unknown_urls:
+                page = await self.manager.get_page("facebook", url, channel=channel)
+                if await self.manager.detect_login_wall(
+                    page, selectors.get("login_wall_indicators", [])
+                ) or re.search(r"/(checkpoint|captcha|login)(?:[/?#]|$)", page.url, re.IGNORECASE):
+                    msg = "Facebook yêu cầu đăng nhập hoặc xác minh. Đã dừng quét tên nhóm."
+                    await update_platform_status(session, "facebook", "needs_attention", msg)
+                    cfg.target_fb_group_meta_json = json.dumps(meta, ensure_ascii=False)
+                    await session.commit()
+                    return {
+                        "ok": False,
+                        "updated": updated,
+                        "message": msg,
+                        "summary": summarize_group_buckets(urls, {**cached_names, **meta}),
+                    }
+
+                title = ""
+                try:
+                    h1 = page.locator("h1").first
+                    if await h1.count() > 0:
+                        title = clean_scraped_group_title(await h1.inner_text(timeout=1500))
+                except PlaywrightError as exc:
+                    logger.warning("Không đọc được tiêu đề nhóm Facebook (%s)", type(exc).__name__)
+                    title = ""
+                if not title:
+                    try:
+                        title = clean_scraped_group_title(await page.title())
+                    except PlaywrightError as exc:
+                        logger.warning("Không đọc được tên trang Facebook (%s)", type(exc).__name__)
+                        title = ""
+                if title:
+                    meta[url] = title
+                    updated += 1
+                    if updated % 10 == 0:
+                        cfg.target_fb_group_meta_json = json.dumps(meta, ensure_ascii=False)
+                        await session.commit()
+                await asyncio.sleep(0.6)
+
+            cfg.target_fb_group_meta_json = json.dumps(meta, ensure_ascii=False)
+            summary = summarize_group_buckets(urls, {**cached_names, **meta})
+            remaining = int(summary.get("unknown", 0))
+            msg = f"Đã lưu {len(urls)} nhóm, cập nhật tên {updated} nhóm (còn {remaining} nhóm chưa rõ tên)."
+            await update_platform_status(session, "facebook", "ready", msg)
+            await session.commit()
+            return {
+                "ok": True,
+                "total": len(urls),
+                "updated": updated,
+                "remaining": remaining,
+                "message": msg,
+                "summary": summary,
+            }
+
+    async def publish_post_by_id(
+        self, session: AsyncSession, post_id: int, dry_run: bool = False
+    ) -> tuple[bool, str | dict]:
+        async with self._publish_lock:
+            cfg = await session.get(BotSettings, 1, populate_existing=True)
+            item = await session.get(PostQueue, post_id, populate_existing=True)
+            if not cfg or not item:
+                return False, "Không tìm thấy cấu hình hoặc bài đăng."
+            return await self._publish_single_post(session, item, cfg, dry_run=dry_run)
+
+    async def _publish_single_post(
+        self, session: AsyncSession, due_item: PostQueue, cfg: BotSettings, dry_run: bool = False,
+        require_auto_post: bool = False,
+    ) -> tuple[bool, str | dict]:
+        channel = cfg.fb_browser_channel or "chrome"
+        report = {
+            "post_id": due_item.id,
+            "dry_run": dry_run,
+            "channel": channel,
+            "group_verified": False,
+            "login_wall": None,
+            "composer_trigger": False,
+            "dialog_open": False,
+            "composer_textbox": False,
+            "composer_photo_input": None,
+            "photo_input_enabled": None,
+            "image_count": 0,
+            "variant_count": 0,
+            "uploaded_count": 0,
+            "caption_filled": False,
+            "composer_submit": False,
+            "submit_visible": False,
+            "submit_enabled": False,
+            "submit_ready": False,
+            "clicked_submit": False,
+        }
+
+        def failure(message: str) -> tuple[bool, str | dict]:
+            if dry_run:
+                return False, {**report, "message": message}
+            return False, message
+
+        if cfg.emergency_paused:
+            return failure("Bot đang tạm dừng khẩn cấp.")
+        if due_item.status not in {"pending_approval", "approved", "failed"} or due_item.posted_at:
+            return failure("Bài đã đăng hoặc bị bỏ qua.")
+        if dry_run and cfg.auto_post_groups and due_item.status == "approved":
+            return failure("Tắt đăng nhóm tự động trước khi thử bài đã duyệt để tránh gửi theo lịch.")
+        if not dry_run:
+            platform = await session.get(PlatformStatus, "facebook")
+            if platform and platform.status == "needs_attention":
+                return False, platform.message
+            today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+            posted = await session.scalar(
+                select(func.count(PostQueue.id)).where(PostQueue.status == "posted", PostQueue.posted_at >= today)
+            )
+            if (posted or 0) >= cfg.max_posts_per_day:
+                due_item.error_message = "Đã đạt giới hạn bài đăng trong ngày."
+                await session.commit()
+                return False, due_item.error_message
+
+        selectors = settings.load_selectors().get("facebook_group", {})
+        page = None
+        submission_started = False
+        check_group = "Chưa xác nhận kết quả. Kiểm tra bài trong nhóm trước khi thử lại."
+
+        async def blocked() -> bool:
+            if page is None:
+                return False
+            return await self.manager.detect_login_wall(page, selectors.get("login_wall_indicators", [])) or bool(
+                re.search(r"/(checkpoint|captcha|login)(?:[/?#]|$)", page.url, re.IGNORECASE)
+            )
+
+        async def request_login() -> tuple[bool, str | dict]:
+            message = "Facebook yêu cầu đăng nhập hoặc xác minh. Mở trình duyệt đăng nhập để xử lý thủ công."
+            if dry_run:
+                report["login_wall"] = True
+                return failure(message)
+            # A challenge after clicking Post leaves the result unknown. Do not resubmit on the next tick.
+            if submission_started:
+                due_item.status = "pending_approval"
+            due_item.error_message = check_group if submission_started else message
+            await update_platform_status(session, "facebook", "needs_attention", message)
+            return False, message
+
+        step = "mở nhóm"
+        try:
+            target = GROUP_URL.fullmatch(due_item.target_group_url)
+            if not target:
+                raise ValueError("Cần liên kết đến một nhóm Facebook cụ thể để đăng tự động.")
+            page = await self.manager.get_page("facebook", due_item.target_group_url, channel=channel)
+            if await blocked():
+                return await request_login()
+            report["login_wall"] = False
+            current = GROUP_URL.fullmatch(page.url)
+            if not current or current[1].lower() != target[1].lower():
+                raise ValueError("Trang đang mở không khớp với nhóm đích. Kiểm tra liên kết nhóm.")
+            report["group_verified"] = True
+
+            step = "chuẩn bị ảnh"
+            variant_paths = []
+            image_paths = json.loads(due_item.image_paths_json or "[]")
+            report["image_count"] = len(image_paths)
+            for raw_path in image_paths:
+                path = Path(raw_path)
+                if path.is_file():
+                    variant = await asyncio.to_thread(
+                        create_unique_image_variant, path, settings.images_dir / "variants"
+                    )
+                    variant_paths.append(str(variant))
+            report["variant_count"] = len(variant_paths)
+            if dry_run and len(variant_paths) != len(image_paths):
+                return failure("Thiếu tệp ảnh đính kèm. Hãy kiểm tra lại ảnh gốc.")
+            if image_paths and not variant_paths:
+                raise FileNotFoundError("Không tìm thấy ảnh đã đính kèm.")
+
+            step = "mở trình soạn bài"
+            trigger = page.locator(selectors["composer_trigger"])
+            if dry_run:
+                # Only a known composer opener is clickable, even if a selector is misconfigured.
+                opener = re.compile(r"^(Bạn viết gì đi|Write something)[. …]*$", re.IGNORECASE)
+                trigger = trigger.and_(page.get_by_role("button", name=opener))
+            await trigger.first.click(timeout=10000)
+            report["composer_trigger"] = True
+            if await blocked():
+                return await request_login()
+            textbox = page.locator(selectors["composer_textbox"]).first
+            photo_input = page.locator(selectors["composer_photo_input"]).first
+            if dry_run:
+                step = "kiểm tra hộp thoại"
+                await page.locator('div[role="dialog"]:visible').first.wait_for(state="visible", timeout=8000)
+                report["dialog_open"] = True
+                step = "kiểm tra ô nhập nội dung"
+                await textbox.wait_for(state="visible", timeout=8000)
+                report["composer_textbox"] = await textbox.is_editable()
+                if not report["composer_textbox"]:
+                    return failure("Ô nhập nội dung đang bị khóa.")
+                if (await textbox.inner_text()).strip():
+                    return failure("Có nội dung sẵn trong trình soạn. Đã dừng để giữ nguyên bản nháp.")
+                step = "kiểm tra ô tải ảnh"
+                if variant_paths:
+                    # Facebook keeps this input hidden even when uploads are available.
+                    await photo_input.wait_for(state="attached", timeout=8000)
+                report["composer_photo_input"] = await photo_input.count() > 0
+                if report["composer_photo_input"]:
+                    report["photo_input_enabled"] = await photo_input.is_enabled(timeout=1000)
+                    if variant_paths and not report["photo_input_enabled"]:
+                        return failure("Ô tải ảnh đang bị vô hiệu hóa.")
+            if variant_paths:
+                step = "tải ảnh"
+                await photo_input.set_input_files(variant_paths, timeout=15000)
+                report["composer_photo_input"] = True
+                report["uploaded_count"] = len(variant_paths)
+            step = "nhập nội dung"
+            if dry_run:
+                # Fill multiline text without sending Enter or a submit shortcut.
+                await textbox.fill(due_item.caption_to_post, timeout=10000)
+                actual = (await textbox.inner_text()).split()
+                report["caption_filled"] = bool(actual) and actual == due_item.caption_to_post.split()
+                if not report["caption_filled"]:
+                    return failure("Nội dung trong trình soạn chưa khớp với bài trong hàng đợi.")
+            else:
+                await human_type(textbox, due_item.caption_to_post)
+            if await blocked():
+                return await request_login()
+            current = GROUP_URL.fullmatch(page.url)
+            if not current or current[1].lower() != target[1].lower():
+                raise ValueError("Đã chuyển khỏi nhóm đích. Bot đã dừng đăng.")
+            if dry_run:
+                step = "kiểm tra nút Đăng"
+                submit = page.locator(selectors["composer_submit"]).first
+                # Facebook can enable the control asynchronously after processing attachments.
+                for _ in range(40 if variant_paths else 8):
+                    report["composer_submit"] = await submit.count() > 0
+                    report["submit_visible"] = await submit.is_visible()
+                    report["submit_enabled"] = report["submit_visible"] and await submit.is_enabled(timeout=1000)
+                    if report["submit_enabled"]:
+                        break
+                    await asyncio.sleep(0.25)
+                if await blocked():
+                    return await request_login()
+                if not report["submit_visible"]:
+                    return failure("Không thấy nút Đăng trong trình soạn.")
+                if not report["submit_enabled"]:
+                    return failure("Nút Đăng đang bị vô hiệu hóa.")
+                report["submit_ready"] = True
+                return True, {**report, "message": "Nút Đăng đã sẵn sàng. Chưa gửi bài."}
+
+            # A pause or manual action during a long upload must take effect before submission.
+            await session.refresh(cfg)
+            await session.refresh(due_item)
+            if (
+                cfg.emergency_paused
+                or due_item.status in {"posted", "skipped"}
+                or (require_auto_post and not cfg.auto_post_groups)
+            ):
+                return False, "Đã dừng trước khi gửi bài."
+            submission_started = True
+            await page.locator(selectors["composer_submit"]).first.click(timeout=30000)
+            if await blocked():
+                return await request_login()
+            await textbox.wait_for(state="hidden", timeout=30000)
+            if await blocked():
+                return await request_login()
+        except Exception as exc:
+            if await blocked():
+                return await request_login()
+            if dry_run:
+                detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                return failure(f"Lỗi khi {step} ({detail}).")
+            due_item.status = "failed"
+            due_item.error_message = f"{check_group} {exc}" if submission_started else str(exc)
+            await session.commit()
+            return False, due_item.error_message
+
+        due_item.status = "posted"
+        due_item.posted_at = datetime.now()
+        due_item.error_message = ""
+        await update_platform_status(session, "facebook", "ready", "Đã gửi bài lên nhóm Facebook.")
+        return True, "Đã gửi bài lên nhóm Facebook."
+
+    async def _messenger_guard(self, session, cfg, page, selectors) -> None:
+        if page is not None and (
+            re.search(r"/(login|checkpoint|captcha|recover)(?:[./?#]|$)", page.url, re.IGNORECASE)
+            or await self.manager.detect_login_wall(page, selectors["login_wall_indicators"])
+        ):
+            reason = "Messenger yêu cầu đăng nhập hoặc xác minh thủ công."
+            await update_platform_status(session, "facebook", "needs_attention", reason)
+            raise _StopMessenger(reason)
+        if page is not None and not MESSENGER_URL.fullmatch(page.url):
+            raise _StopMessenger("Trang đang mở không phải Messenger.")
+        await session.refresh(cfg)
+        if cfg.emergency_paused or not cfg.auto_reply_fb_messenger:
+            raise _StopMessenger("Bot tạm dừng hoặc tự động tư vấn Messenger đang tắt.")
+        platform = await session.get(PlatformStatus, "facebook", populate_existing=True)
+        if platform and platform.status == "needs_attention":
+            raise _StopMessenger("Facebook cần xác minh thủ công.")
+
+    async def _open_messenger_requests_menu(self, session, cfg, page, s, log) -> bool | None:
+        """None permits the legacy URL only when no sidebar settings button exists."""
+        tabs = page.locator(f"{s['requests_known_tab']}, {s['requests_spam_tab']}")
+        if await tabs.first.is_visible():
+            return True
+        buttons = page.locator(s["settings_menu"])
+        button = None
+        for index in range(await buttons.count()):
+            candidate = buttons.nth(index)
+            box = await candidate.bounding_box()
+            if box and 0 <= box["x"] < 440 and 40 <= box["y"] < 160:
+                button = candidate
+                break
+        if button is None:
+            for index in range(await buttons.count()):
+                candidate = buttons.nth(index)
+                box = await candidate.bounding_box()
+                if box and 0 <= box["x"] < 440 and 0 <= box["y"] < 160:
+                    button = candidate
+                    break
+        if button is None:
+            return None
+        step = "button"
+        try:
+            await self._messenger_guard(session, cfg, page, s)
+            await button.click(timeout=3000)
+            step = "menu_item"
+            item = page.locator(s["requests_menu_item"]).first
+            await item.wait_for(state="visible", timeout=3000)
+            href = await item.get_attribute("href")
+            if href is not None:
+                target = urljoin(page.url, href)
+                if not MESSENGER_URL.fullmatch(target) or not re.fullmatch(
+                    r"/messages/(?:requests/)?(?:t/?)?", urlsplit(target).path
+                ):
+                    log("Tin nhắn đang chờ · Đích menu không hợp lệ. Đã dừng thư mục.")
+                    return False
+            await self._messenger_guard(session, cfg, page, s)
+            step = "tabs"
+            await item.click(timeout=3000)
+            await tabs.first.wait_for(state="visible", timeout=4000)
+            await self._messenger_guard(session, cfg, page, s)
+            return True
+        except PlaywrightTimeout:
+            await self._messenger_guard(session, cfg, page, s)
+            log(f"Tin nhắn đang chờ · Có menu cài đặt nhưng không mở được mục Requests ({step}). Đã dừng thư mục.")
+            return False
+
+    async def _select_messenger_request_tab(self, page, s, *, is_spam: bool, in_page: bool) -> bool:
+        tab = page.locator(s["requests_spam_tab" if is_spam else "requests_known_tab"]).first
+        if not await tab.is_visible():
+            return not is_spam  # The legacy Requests page defaults to You may know.
+        href = await tab.get_attribute("href")
+        if href is not None:
+            target = urljoin(page.url, href)
+            folder = "(?:requests|filtered)" if is_spam else "requests"
+            path = r"/messages/t/?" if in_page else rf"/messages/{folder}/(?:t/?)?"
+            # Folder controls must never navigate to archives or a customer thread.
+            if not MESSENGER_URL.fullmatch(target) or not re.fullmatch(path, urlsplit(target).path):
+                return False
+        await tab.click(timeout=3000)
+        await asyncio.sleep(0.8)
+        return True
+
+    async def poll_messenger_inbox(
+        self, session: AsyncSession, llm: LLMService, trace: list[str] | None = None, *, dry_run: bool = False
+    ) -> int:
+        """Scan unread links only. The diagnostic endpoint never opens an individual thread."""
+
+        def log(message: str) -> None:
+            logger.info("[Messenger] %s", message)
+            if trace is not None:
+                trace.append(message)
+
+        replied = 0
+        async with self._publish_lock:
+            cfg = await session.get(BotSettings, 1, populate_existing=True)
+            if cfg is None:
+                log("Thiếu cấu hình bot.")
+                return 0
+            s = settings.load_selectors()["facebook_messenger"]
+            requests_url = s["requests_url"]
+            folders = [
+                ("Chưa đọc", s["url"], False, False),
+                (
+                    "Tin nhắn đang chờ · Có thể bạn biết",
+                    requests_url,
+                    True,
+                    False,
+                ),
+                (
+                    "Tin nhắn đang chờ · Spam",
+                    s["filtered_requests_url"],
+                    True,
+                    True,
+                ),
+            ]
+            seen = set()
+            page = None
+            requests_in_page = None
+            try:
+                for folder, url, is_request, is_spam in folders:
+                    await self._messenger_guard(session, cfg, page, s)
+                    if is_request and requests_in_page is not False:
+                        opened = await self._open_messenger_requests_menu(session, cfg, page, s, log)
+                        if opened is False or (opened is None and requests_in_page is True):
+                            log(f"{folder} · Không khôi phục được menu Requests. Đã dừng thư mục.")
+                            break
+                        requests_in_page = opened is True
+                    if not is_request or not requests_in_page:
+                        page = await self.manager.get_page(
+                            "facebook",
+                            requests_url if is_spam else url,
+                            channel=cfg.fb_browser_channel or "chrome",
+                        )
+                    if page is None:
+                        raise _StopMessenger("Không mở được trang Messenger. Đã dừng quét.")
+                    await self._messenger_guard(session, cfg, page, s)
+                    if is_request and await page.locator(s["unavailable_page"]).first.is_visible():
+                        log(f"{folder} · Trang này không hiển thị. Đã dừng thư mục Requests.")
+                        break
+                    current_path = urlsplit(page.url).path
+                    if is_request and not requests_in_page:
+                        folder_ok = bool(re.match(r"^/messages/requests(?:/|$)", current_path))
+                    else:
+                        folder_ok = current_path.startswith(("/messages/t", "/messages/e2ee/t"))
+                    if not folder_ok:
+                        log(f"{folder} · Không xác nhận được thư mục sau chuyển hướng.")
+                        continue
+                    if is_request:
+                        allowed_folder = "(?:requests|filtered)" if is_spam else "requests"
+                        selected = await self._select_messenger_request_tab(
+                            page, s, is_spam=is_spam, in_page=bool(requests_in_page)
+                        )
+                        if not selected and requests_in_page:
+                            log(f"{folder} · Không xác nhận được tab Requests. Đã bỏ qua.")
+                            continue
+                        if not selected and is_spam:
+                            page = await self.manager.get_page(
+                                "facebook", url, channel=cfg.fb_browser_channel or "chrome"
+                            )
+                        await self._messenger_guard(session, cfg, page, s)
+                        if await page.locator(s["unavailable_page"]).first.is_visible():
+                            log(f"{folder} · Trang này không hiển thị. Đã dừng thư mục Requests.")
+                            break
+                        if not requests_in_page and not re.match(
+                            rf"^/messages/{allowed_folder}(?:/|$)", urlsplit(page.url).path
+                        ):
+                            log(f"{folder} · Không xác nhận được mục con sau chuyển hướng.")
+                            continue
+                    unread_tab_active = is_request
+                    if not is_request:
+                        unread_tab_sel = s.get(
+                            "unread_tab",
+                            "nav [role='tab']:text-is('Chưa đọc'), nav [role='tab']:text-is('Unread'), "
+                            "nav [role='button']:text-is('Chưa đọc'), nav [role='button']:text-is('Unread'), "
+                            "nav button:text-is('Chưa đọc'), nav button:text-is('Unread'), "
+                            "[role='navigation'] [role='tab']:text-is('Chưa đọc'), "
+                            "[role='navigation'] [role='tab']:text-is('Unread'), "
+                            "[role='navigation'] [role='button']:text-is('Chưa đọc'), "
+                            "[role='navigation'] [role='button']:text-is('Unread'), "
+                            "[role='navigation'] button:text-is('Chưa đọc'), "
+                            "[role='navigation'] button:text-is('Unread')",
+                        )
+                        tab_loc = page.locator(unread_tab_sel).first
+                        tab_visible = False
+                        try:
+                            tab_visible = await tab_loc.is_visible(timeout=800)
+                        except PlaywrightError:
+                            tab_visible = False
+                        if not tab_visible:
+                            fallback_tabs = page.locator(
+                                "[role='tab']:text-is('Chưa đọc'), [role='tab']:text-is('Unread'), "
+                                "[role='button']:text-is('Chưa đọc'), [role='button']:text-is('Unread')"
+                            )
+                            try:
+                                for idx in range(min(await fallback_tabs.count(), 4)):
+                                    cand = fallback_tabs.nth(idx)
+                                    if not await cand.is_visible(timeout=300):
+                                        continue
+                                    box = await cand.bounding_box()
+                                    if box and box["x"] < 480:
+                                        tab_loc = cand
+                                        tab_visible = True
+                                        break
+                            except PlaywrightError:
+                                tab_visible = False
+                        if tab_visible:
+                            selected = (
+                                (await tab_loc.get_attribute("aria-selected")) == "true"
+                                or (await tab_loc.get_attribute("aria-pressed")) == "true"
+                            )
+                            if not selected:
+                                await tab_loc.click(timeout=3000)
+                                await asyncio.sleep(0.8)
+                                await self._messenger_guard(session, cfg, page, s)
+                            unread_tab_active = (
+                                (await tab_loc.get_attribute("aria-selected")) == "true"
+                                or (await tab_loc.get_attribute("aria-pressed")) == "true"
+                                or await tab_loc.is_visible(timeout=300)
+                            )
+                    links = page.locator(s["thread_link"])
+                    try:
+                        await links.first.wait_for(state="attached", timeout=4000)
+                    except PlaywrightTimeout:
+                        await self._messenger_guard(session, cfg, page, s)
+                        log(f"{folder} · Không có hội thoại chưa đọc.")
+                        continue
+                    await self._messenger_guard(session, cfg, page, s)
+                    pending = await links.evaluate_all(
+                        SCAN_THREADS, {"s": s, "open": None, "unreadTabActive": unread_tab_active}
+                    )
+                    log(f"{folder} · {len(pending)} hội thoại chưa đọc.")
+                    if dry_run:
+                        continue
+                    for entry in pending:
+                        key = _thread_id(entry["href"])
+                        if not key or key in seen:
+                            continue
+                        seen.add(key)
+                        await self._messenger_guard(session, cfg, page, s)
+                        if is_request and requests_in_page:
+                            if await self._open_messenger_requests_menu(session, cfg, page, s, log) is not True:
+                                log(f"{folder} · Không khôi phục được sidebar Requests. Đã dừng tab.")
+                                break
+                            if not await self._select_messenger_request_tab(page, s, is_spam=is_spam, in_page=True):
+                                log(f"{folder} · Không khôi phục được tab Requests. Đã dừng tab.")
+                                break
+                            await self._messenger_guard(session, cfg, page, s)
+                            links = page.locator(s["thread_link"])
+                        if not await links.evaluate_all(
+                            SCAN_THREADS, {"s": s, "open": entry, "unreadTabActive": unread_tab_active}
+                        ):
+                            log("Bỏ qua mục đã đọc hoặc vừa thay đổi.")
+                            continue
+                        await self._messenger_guard(session, cfg, page, s)
+                        try:
+                            await page.wait_for_url(
+                                lambda u, target=key: _thread_id(u) == target,
+                                timeout=4500,
+                                wait_until="commit",
+                            )
+                            pane = page.locator(f":is({s['thread_pane']}):visible")
+                            await pane.locator(s["message_list"]).first.wait_for(
+                                state="visible", timeout=4500
+                            )
+                            await self._messenger_guard(session, cfg, page, s)
+                            replied += await self._consult_messenger_thread(
+                                session,
+                                cfg,
+                                llm,
+                                page,
+                                pane,
+                                s,
+                                key,
+                                entry["name"],
+                                is_request,
+                                log,
+                                dry_run=dry_run,
+                            )
+                        except PlaywrightTimeout:
+                            await self._messenger_guard(session, cfg, page, s)
+                            log("Bỏ qua hội thoại chưa tải xong hoặc không thể xác nhận người nhận.")
+            except _StopMessenger as exc:
+                log(str(exc))
+            except ManualInterventionRequired as exc:
+                await update_platform_status(session, "muse_web", "needs_attention", str(exc))
+                log("Muse cần xác minh thủ công.")
+            except (PlaywrightError, OSError, RuntimeError, ValueError) as exc:
+                await session.rollback()
+                log(f"Đã dừng quét Messenger vì lỗi {type(exc).__name__}.")
+        return replied
+
+    async def _consult_messenger_thread(
+        self, session, cfg, llm, page, pane, s, key, expected_name, request, log, *, dry_run=False,
+    ) -> int:
+        if dry_run:
+            log("Dry-Run không chấp nhận yêu cầu hoặc gửi tin nhắn.")
+            return 0
+        if _thread_id(page.url) != key or await pane.count() != 1:
+            log("Bỏ qua vì chưa xác nhận được hội thoại.")
+            return 0
+        args = {"s": s, "request": request, "tag": False, "key": key}
+        batch = await pane.evaluate(READ_THREAD, {**args, "tag": True})
+        if "reason" in batch:
+            log(f"Bỏ qua · {batch['reason']}.")
+            return 0
+        if not expected_name or batch["name"].casefold() != expected_name.casefold():
+            log("Tên trên danh sách và khung chat không khớp.")
+            return 0
+        conv = (
+            await session.scalars(
+                select(Conversation).where(
+                    Conversation.channel == "fb_messenger", Conversation.external_user_id == key
+                )
+            )
+        ).one_or_none()
+        if conv and conv.bot_paused:
+            log("Hội thoại do người thật tiếp quản.")
+            return 0
+        latest = batch["text"]
+        if not matches_rental_trigger(
+            latest,
+            has_incoming_image=bool(batch["images"]),
+            is_non_friend=True,
+            is_existing_customer=conv is not None,
+            custom_keywords=split_trigger_keywords(cfg.rental_trigger_keywords),
+            trigger_enabled=cfg.rental_trigger_enabled,
+        ):
+            log("Bỏ qua tin ngoài chủ đề thuê trọ.")
+            return 0
+
+        paths = []
+        # Older rows may load lazily. Prefer the newest native message ID across scans.
+        native_id = batch["ids"][-1]
+        digest = hashlib.sha256((native_id or json.dumps([batch["ids"], latest])).encode())
+        if batch["images"]:
+            folder = settings.images_dir / "incoming"
+            folder.mkdir(parents=True, exist_ok=True)
+            images = pane.locator('img[data-bot-incoming-img="1"]')
+            for i in range(len(batch["images"])):
+                path = folder / f"{uuid4().hex}.png"
+                screenshot = await images.nth(i).screenshot(path=path, timeout=4000)
+                paths.append(str(path))
+                if not native_id:
+                    digest.update(screenshot)
+            latest = latest or "[Khách gửi ảnh căn phòng / ảnh chụp màn hình bài đăng]"
+        fingerprint = digest.hexdigest()
+        recent = []
+        if conv:
+            recent = (
+                await session.scalars(
+                    select(Message)
+                    .where(Message.conversation_id == conv.id)
+                    .order_by(Message.id.desc())
+                    .limit(8)
+                )
+            ).all()
+            previous = next((msg for msg in recent if msg.role == "user"), None)
+            if any(msg.source_fingerprint == fingerprint for msg in recent) or (
+                previous and not previous.source_fingerprint and previous.content == latest
+            ):
+                for file in paths:
+                    Path(file).unlink(missing_ok=True)
+                log("Bỏ qua tin đã xử lý.")
+                return 0
+        # Consent changes the request's state. All customer/topic/deduplication gates
+        # must run before touching Messenger's Accept control.
+        box = pane.locator(f":is({s['message_input']}):visible")
+        box_count = await box.count()
+        has_draft = await pane.locator(s["message_input"]).evaluate_all(
+            "boxes => boxes.some(el => (el.value || el.textContent || '').trim())"
+        )
+        if box_count > 1 or has_draft:
+            log("Không xác định được ô trả lời hoặc đang có bản nháp.")
+            return 0
+        if not box_count or not await box.is_editable():
+            if not request:
+                log("Không có ô trả lời khả dụng.")
+                return 0
+            # Accept always needs rental intent, including an old conversation or
+            # when the operator disabled the normal reply trigger filter.
+            if not matches_rental_trigger(
+                latest, has_incoming_image=bool(batch["images"]), is_non_friend=True,
+                custom_keywords=split_trigger_keywords(cfg.rental_trigger_keywords),
+            ):
+                log("Không Chấp nhận yêu cầu ngoài chủ đề thuê trọ.")
+                return 0
+            handle = await pane.evaluate_handle(FIND_REQUEST_ACCEPT, s)
+            try:
+                accept = handle.as_element()
+                if accept is None or not await accept.is_enabled():
+                    log("Ô nhập đang khóa nhưng không có duy nhất nút Chấp nhận khả dụng ngoài vùng tin nhắn.")
+                    return 0
+                await self._messenger_guard(session, cfg, page, s)
+                if conv:
+                    await session.refresh(conv)
+                    if conv.bot_paused:
+                        log("Người thật đã tiếp quản trước khi Chấp nhận.")
+                        return 0
+                if _thread_id(page.url) != key or await pane.evaluate(READ_THREAD, args) != batch:
+                    log("Hội thoại thay đổi trước khi Chấp nhận. Đã dừng.")
+                    return 0
+                # Resolve to the same DOM element again so a rerender cannot swap in Delete.
+                current = await pane.evaluate_handle(FIND_REQUEST_ACCEPT, s)
+                try:
+                    if not await accept.evaluate("(el, current) => el.isConnected && el === current", current):
+                        log("Nút Chấp nhận thay đổi trước khi bấm. Đã dừng.")
+                        return 0
+                finally:
+                    await current.dispose()
+                if await pane.locator(s["message_input"]).evaluate_all(
+                    "boxes => boxes.some(el => (el.value || el.textContent || '').trim())"
+                ):
+                    log("Có bản nháp trước khi Chấp nhận. Đã dừng.")
+                    return 0
+                await accept.click(timeout=3000)
+                args["acceptedRequest"] = True
+                await expect(box).to_be_editable(timeout=5000)
+            except (PlaywrightError, AssertionError):
+                log("Không thể Chấp nhận hoặc ô nhập vẫn bị khóa sau khi Chấp nhận. Đã dừng hội thoại.")
+                return 0
+            finally:
+                await handle.dispose()
+            await self._messenger_guard(session, cfg, page, s)
+            if (
+                _thread_id(page.url) != key
+                or await pane.count() != 1
+                or await pane.evaluate(READ_THREAD, args) != batch
+                or await box.count() != 1
+                or (await box.inner_text()).strip()
+            ):
+                log("Hội thoại hoặc ô nhập thay đổi sau khi Chấp nhận. Đã dừng tư vấn.")
+                return 0
+        history = [{"role": msg.role, "content": msg.content} for msg in reversed(recent)]
+        rooms = await _find_matching_rooms(session, query_text=latest)
+        await self._messenger_guard(session, cfg, page, s)
+        if _thread_id(page.url) != key or await pane.evaluate(READ_THREAD, args) != batch:
+            log("Hội thoại thay đổi trước khi tư vấn.")
+            return 0
+        room_context = await get_passive_room_context(session, self.manager, conv, latest, rooms, paths, llm)
+        result = await llm.consult_customer(history, rooms, latest, image_paths=paths, room_context=room_context)
+        await self._messenger_guard(session, cfg, page, s)
+        if _thread_id(page.url) != key or await pane.evaluate(READ_THREAD, args) != batch:
+            log("Hội thoại thay đổi trong lúc chờ AI. Đã dừng trả lời.")
+            return 0
+        if conv:
+            await session.refresh(conv)
+            if conv.bot_paused:
+                log("Người thật đã tiếp quản trong lúc chờ AI.")
+                return 0
+        else:
+            conv = Conversation(channel="fb_messenger", external_user_id=key, customer_name=batch["name"])
+            if room_context:
+                conv.room_context_json = json.dumps(room_context, ensure_ascii=False)
+            session.add(conv)
+            await session.flush()
+        conv.last_message_at = datetime.now()
+        session.add(
+            Message(conversation_id=conv.id, role="user", content=latest, source_fingerprint=fingerprint)
+        )
+        if result.extracted_phone:
+            await _upsert_lead_from_consultation(
+                session, cfg, conv, result, matched_room=(rooms[0] if rooms else None)
+            )
+        elif (
+            result.extracted_viewing_date or result.extracted_viewing_time or result.extracted_exact_location
+        ):
+            # A follow-up can provide just a time. Never attach it to another conversation.
+            lead = await session.scalar(
+                select(Lead).where(Lead.conversation_id == conv.id).order_by(Lead.id.desc()).limit(1)
+            )
+            if lead is not None:
+                _update_lead_details(lead, result)
+        if result.needs_human_handoff:
+            conv.bot_paused = True
+            conv.handoff_reason = result.handoff_reason or "AI yêu cầu người thật tiếp quản"
+            log("Đã chuyển hội thoại cho người thật.")
+        # Persist the received batch first so an uncertain send cannot be retried automatically.
+        await session.commit()
+        replies = result.reply_messages[:1] if result.needs_human_handoff else result.reply_messages
+        sent = 0
+        for reply in replies:
+            await self._messenger_guard(session, cfg, page, s)
+            if (
+                _thread_id(page.url) != key
+                or await pane.evaluate(READ_THREAD, args) != batch
+                or (await box.inner_text()).strip()
+            ):
+                log("Đã dừng vì khung chat thay đổi hoặc có bản nháp.")
+                break
+            await human_type(box, reply)
+            await self._messenger_guard(session, cfg, page, s)
+            await session.refresh(conv)
+            if (
+                (conv.bot_paused and not result.needs_human_handoff)
+                or _thread_id(page.url) != key
+                or (
+                    await pane.evaluate(READ_THREAD, args) != batch
+                    or (await box.inner_text()).split() != reply.split()
+                )
+            ):
+                log("Đã dừng trước khi gửi vì hội thoại hoặc nội dung thay đổi.")
+                break
+            await box.press("Enter")
+            session.add(Message(conversation_id=conv.id, role="assistant", content=reply))
+            await session.commit()
+            sent += 1
+        log(f"Đã gửi {sent} tin tư vấn.")
+        return int(sent > 0)
+
+
+async def _upsert_lead_from_consultation(
+    session: AsyncSession,
+    cfg: BotSettings,
+    conv: Conversation,
+    result,
+    matched_room: dict | None = None,
+) -> Lead:
+    existing = (
+        await session.execute(
+            select(Lead).where(Lead.customer_phone == result.extracted_phone)
+            .order_by(Lead.created_at.desc(), Lead.id.desc()).limit(1)
+        )
+    ).scalar_one_or_none()
+
+    matched_address = (matched_room.get("exact_address") or "").strip() if matched_room else ""
+    matched_district = (matched_room.get("district") or "").strip() if matched_room else ""
+    matched_price = int(matched_room.get("price_vnd") or 0) if matched_room else 0
+
+    if existing is None:
+        location = result.extracted_exact_location.strip() or matched_address
+        lead_source = "Zalo" if conv.channel == "zalo" else "Facebook"
+        lead = Lead(
+            conversation_id=conv.id,
+            customer_name=conv.customer_name,
+            customer_phone=result.extracted_phone,
+            viewing_date=getattr(result, "extracted_viewing_date", ""),
+            viewing_time=result.extracted_viewing_time,
+            preferred_area=result.extracted_area or matched_district or location,
+            room_summary=location,
+            budget_vnd=result.extracted_budget or matched_price,
+            lead_source=lead_source,
+            occupants_count=getattr(result, "extracted_occupants", 0) or 2,
+            vehicles_count=getattr(result, "extracted_vehicles", 0) or 2,
+            move_in_timeline=getattr(result, "extracted_move_in_timeline", "") or "Xem xong mới chọn",
+            pet_status=getattr(result, "extracted_pet_status", "") or "Chưa biết",
+            nhatrovn_status="approved" if cfg.auto_submit_nhatrovn else "pending_approval",
+        )
+        session.add(lead)
+        return lead
+
+    _update_lead_details(existing, result)
+    if not existing.room_summary and matched_address:
+        existing.room_summary = matched_address
+    if not existing.preferred_area and matched_district:
+        existing.preferred_area = matched_district
+    if not existing.budget_vnd and matched_price:
+        existing.budget_vnd = matched_price
+    return existing
+
+
+def _update_lead_details(existing: Lead, result) -> None:
+    location = result.extracted_exact_location.strip()
+    if getattr(result, "extracted_viewing_date", ""):
+        existing.viewing_date = result.extracted_viewing_date
+    if result.extracted_viewing_time:
+        existing.viewing_time = result.extracted_viewing_time
+    if result.extracted_area:
+        existing.preferred_area = result.extracted_area
+    if location:
+        if not existing.preferred_area or existing.preferred_area == existing.room_summary:
+            existing.preferred_area = location
+        existing.room_summary = location
+    if result.extracted_budget:
+        existing.budget_vnd = result.extracted_budget
+    if getattr(result, "extracted_occupants", 0):
+        existing.occupants_count = result.extracted_occupants
+    if getattr(result, "extracted_vehicles", 0):
+        existing.vehicles_count = result.extracted_vehicles
+    if getattr(result, "extracted_move_in_timeline", ""):
+        existing.move_in_timeline = result.extracted_move_in_timeline
+    if getattr(result, "extracted_pet_status", ""):
+        existing.pet_status = result.extracted_pet_status

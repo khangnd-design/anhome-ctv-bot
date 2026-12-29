@@ -1,0 +1,159 @@
+# DOM/CSS selectors for all web automation targets.
+# Edit this file whenever a target website updates its layout without touching Python code.
+
+muse_web:
+  url: "https://muse.ai"
+  login_wall_indicators:
+    - "input[type='password']"
+    - "button:has-text('Log in')"
+    - "button:has-text('Sign in')"
+    - "button:has-text('Đăng nhập')"
+    - "iframe[src*='captcha']"
+    - "text=Verify you are human"
+  input_box: "textarea[placeholder*='Nhắn tin'], div[contenteditable='true'][role='textbox'], textarea, div[contenteditable='true']"
+  send_button: "button[type='submit'], button[aria-label*='Send'], button[aria-label*='Gửi']"
+  assistant_message: "[data-testid='assistant-message'], .markdown, div[dir='auto']"
+  streaming_indicator: "button[aria-label*='Stop'], [data-testid='stop-button']"
+  new_chat_button: "a[aria-label*='New'], button[aria-label*='New chat']"
+
+facebook_group:
+  login_wall_indicators:
+    - "input[name='email']"
+    - "input[type='password']"
+    - "iframe[src*='captcha' i], iframe[title*='captcha' i], input[name*='captcha' i]"
+    - "text=Verify you are human"
+    - "text=Xác minh bạn là người"
+    - "text=checkpoint"
+    - "text=Xác nhận danh tính"
+  post_article: "div[role='article']"
+  post_text: "div[data-ad-preview='message'], div[dir='auto']"
+  post_images: "img[src*='scontent']"
+  composer_trigger: "div[role='button']:has-text('Bạn viết gì đi'), div[role='button']:has-text('Write something')"
+  composer_textbox: "div[role='dialog'] div[contenteditable='true'][role='textbox']"
+  composer_photo_input: "div[role='dialog'] input[type='file'][accept*='image']"
+  composer_submit: "div[role='dialog'] div[role='button'][aria-label='Đăng'], div[role='dialog'] div[role='button'][aria-label='Post']"
+
+facebook_messenger:
+  url: "https://web.facebook.com/messages/t/"
+  archived_url: "https://web.facebook.com/messages/archived/t/"
+  requests_url: "https://web.facebook.com/messages/requests/t/"
+  filtered_requests_url: "https://web.facebook.com/messages/filtered/t/"
+  settings_menu: "[role='button'][aria-label*='Cài đặt']:visible, [role='button'][aria-label*='Settings' i]:visible, [role='button'][aria-label*='Options' i]:visible, [role='button'][aria-label*='More' i]:visible"
+  requests_menu_item: "[role='dialog'] [role='menuitem']:has-text('Tin nhắn đang chờ'):visible, [role='menu'] [role='menuitem']:has-text('Tin nhắn đang chờ'):visible, [role='dialog'] [role='menuitem']:has-text('Message requests'):visible, [role='menu'] [role='menuitem']:has-text('Message requests'):visible"
+  unavailable_page: "text=/^(Trang này không hiển thị|This page isn.t available)[.!]?$/i"
+  requests_known_tab: "[role='tab']:has-text('Có thể bạn biết'):visible, [role='tab']:has-text('Bạn có thể biết'):visible, [role='tab']:has-text('You may know'):visible, [role='navigation'] [role='button']:text-is('Có thể bạn biết'):visible, [role='navigation'] [role='button']:text-is('You may know'):visible, nav a:text-is('Có thể bạn biết'):visible, nav a:text-is('You may know'):visible"
+  requests_spam_tab: "[role='tab']:has-text('Spam'):visible, [role='navigation'] [role='button']:text-is('Spam'):visible, [role='navigation'] button:text-is('Spam'):visible, [role='navigation'] a:text-is('Spam'):visible, nav [role='button']:text-is('Spam'):visible, nav button:text-is('Spam'):visible, nav a:text-is('Spam'):visible"
+  requests_entry: "a[href*='/messages/requests'], [aria-label='Tin nhắn đang chờ'], [aria-label='Message requests']"
+  unread_tab: "nav [role='tab']:text-is('Chưa đọc'), nav [role='tab']:text-is('Unread'), nav [role='button']:text-is('Chưa đọc'), nav [role='button']:text-is('Unread'), nav button:text-is('Chưa đọc'), nav button:text-is('Unread'), [role='navigation'] [role='tab']:text-is('Chưa đọc'), [role='navigation'] [role='tab']:text-is('Unread'), [role='navigation'] [role='button']:text-is('Chưa đọc'), [role='navigation'] [role='button']:text-is('Unread'), [role='navigation'] button:text-is('Chưa đọc'), [role='navigation'] button:text-is('Unread')"
+  login_wall_indicators:
+    - "input[name='email'], input[type='password']"
+    - "iframe[src*='captcha' i], iframe[title*='captcha' i], input[name*='captcha' i]"
+    - "text=/^(Verify you are human|Xác minh bạn là người|Xác nhận danh tính|Checkpoint)$/i"
+  # Standard CSS selectors for DOM inspection. Only inspect links in the conversation list.
+  thread_link: "nav a[href*='/messages/'], [role='navigation'] a[href*='/messages/'], [role='gridcell'] a[href*='/messages/']"
+  thread_row: "[role='row'], [role='listitem']"
+  unread: "[data-unread='true'], [data-testid='unread-indicator'], [aria-label*='chưa đọc' i], [aria-label*='unread' i]"
+  read: "[data-unread='false'], [aria-label='Đã đọc' i], [aria-label='Read' i]"
+  unread_dot: "i, span, div"
+  preview: "[data-testid='message-preview'], [data-scope='message_preview']"
+  thread_pane: "[role='main'], main"
+  thread_header_name: "header h2, h1, h2, [role='heading'][aria-level='2']"
+  relationship_panel: "header, [role='banner'], [role='status'], [role='complementary'], [data-testid='thread-info'], [data-testid='thread-header'], [role='button'], button"
+  non_friend_indicators:
+    - '^(?:các bạn |hai bạn |bạn và .+ )?(?:không phải (?:là )?bạn bè|chưa (?:kết bạn|là bạn bè))(?: trên facebook)?[.!]?$'
+    - '^(?:you(?: and .+)? (?:are not|aren[’'']t)|you[’'']re not|not) friends(?: on facebook)?[.!]?$'
+    - '^(?:thêm bạn bè|add friend)$'
+  friend_indicators:
+    - '^(?:(?:các bạn|hai bạn|bạn và .+) (?:đã )?là )?bạn bè(?: trên facebook)?[.!]?$'
+    - '^(?:(?:you(?: and .+)? are|you[’'']re) )?friends(?: on facebook)?[.!]?$'
+  group_chat_indicators:
+    - '\d+\s+(thành viên|người tham gia|members?|participants?|people)'
+    - '(nhóm chat|đoạn chat nhóm|thông tin nhóm|group chat|group info|xem thành viên|see members|add people|thêm người)'
+  request_accept: '^(Chấp nhận|Accept)$'
+  message_list: "[role='log'], [role='grid'][aria-label*='Tin nhắn' i], [role='grid'][aria-label*='Messages' i], [data-scope='messages_table']"
+  message_row: "[role='row'], [data-message-id]"
+  message_text: "div[dir='auto'], [data-testid='message-text']"
+  incoming_images: "img[src]:not([role='presentation'][width='32']):not([alt*='emoji' i]):not([alt*='sticker' i])"
+  message_input: "div[role='textbox'][contenteditable='true']"
+
+zalo_web:
+  url: "https://chat.zalo.me/"
+  login_wall_indicators:
+    - ".qrcode"
+    - "text=Đăng nhập Zalo"
+    - "text=Quét mã QR"
+  priority_tab: "div:text-is('Ưu tiên'), span:text-is('Ưu tiên')"
+  other_tab: "div:text-is('Khác'), span:text-is('Khác')"
+  conversation_item: ".msg-item"
+  unread_badge: ".unread-badge, .conv-unread"
+  stranger_messages_entry: "text=Tin nhắn từ người lạ, text=Người lạ, [data-translate-inner='STR_STRANGER_MESSAGE']"
+  stranger_accept_button: "button:has-text('Đồng ý'), button:has-text('Chấp nhận'), div[role='button']:has-text('Đồng ý')"
+  stranger_back_button: "i.fa-chevron-left, button[title*='Quay lại'], .conv-back-btn"
+  search_input: "#contact-search-input"
+  search_result_item: ".search-list-item, .friend-item"
+  chat_header_name: ".header-title"
+  message_bubble: ".card--text, .text"
+  message_input: "#richInput, div[contenteditable='true']"
+
+nhatrovn:
+  base_url: "https://quanly.nhatrovn.vn/main/room-sale/init"
+  lead_submit_url: "https://quanly.nhatrovn.vn/main/room-sale/init"
+  furniture_toggle: "button:has-text('Ẩn/hiện nội thất'), a:has-text('Ẩn/hiện nội thất'), [role='button']:has-text('Ẩn/hiện nội thất')"
+  lead_list_url: "https://quanly.nhatrovn.vn/main/customer-viewing/init"
+  menu_viewing_list: "a:has-text('Khách xem phòng'), span:has-text('Khách xem phòng')"
+  login_username_input: "input[name='username'], input[name='userName'], input[name='email'], input[name='phone'], input[type='text'], input[placeholder*='Tài khoản' i], input[placeholder*='Tên đăng nhập' i], input[placeholder*='Số điện thoại' i]"
+  login_password_input: "input[type='password']"
+  login_remember_checkbox: "input[type='checkbox']"
+  login_submit_button: "button[type='submit'], button:has-text('Đăng nhập'), input[type='submit']"
+  captcha_indicators:
+    - "iframe[src*='captcha' i]"
+    - "iframe[title*='captcha' i]"
+    - "input[name*='captcha' i]"
+    - "text=/verify you are human|xác minh không phải robot/i"
+  login_wall_indicators:
+    - "input[type='password']"
+    - "button:has-text('Đăng nhập')"
+  # Trang Bán phòng -> Lọc tìm đúng căn -> Mở modal THÊM KHÁCH XEM PHÒNG của đúng căn đó
+  room_address_filter: "input[placeholder*='Tìm kiếm'], input[placeholder*='từ khóa'], input[placeholder*='Địa chỉ'], input[name*='search'], input[name*='keyword'], input[name*='address']"
+  room_search_button: "button:has-text('Tìm kiếm')"
+  room_card: ".room-card, .card, .item-room, .box-room"
+  add_customer_trigger: "button[title*='Khách'], a[title*='Khách'], button[title*='khách'], a[title*='khách'], [class*='user-plus'], [class*='add-user'], .btn-add-customer, i.fa-user-plus, .mdi-account-plus, svg[data-icon='user-plus']"
+  modal_container: ".modal.show, .modal-dialog, div[role='dialog']"
+  form_customer_name: "input[name='customer_name'], input[name='full_name'], input[placeholder*='Tên khách'], input[placeholder*='Tên']"
+  form_customer_phone: "input[name='phone'], input[name='customer_phone'], input[placeholder*='SĐT'], input[placeholder*='Số điện thoại']"
+  form_viewing_time: "input[name='viewing_time'], input[type='datetime-local'], input[placeholder*='Ngày giờ'], input[placeholder*='Thời gian']"
+  form_consult_price: "input[name='price'], input[name='consult_price'], input[placeholder*='Giá tư vấn']"
+  form_lead_source: "select[name='source'], select[name='lead_source']"
+  form_occupants: "input[name='occupants'], input[name='num_people'], input[placeholder*='Số người']"
+  form_vehicles: "input[name='vehicles'], input[name='num_vehicles'], input[placeholder*='Số xe']"
+  form_move_in: "select[name='move_in'], select[name='stay_time']"
+  form_pet: "select[name='pet'], select[name='pet_status']"
+  form_room_note: "textarea[name='note'], textarea[name='room_info'], textarea"
+  form_submit_button: "button:has-text('Chấp nhận'), button[type='submit']"
+  # Trang DANH SÁCH KHÁCH XEM PHÒNG (lưới cards + fallback table)
+  viewing_card: ".customer-card, .viewing-card, .card, .box-customer"
+  lead_table_row: "table tbody tr"
+  lead_row_phone_col: "td:nth-child(2)"
+  lead_row_status_col: "td:nth-child(4)"
+  lead_row_price_col: "td:nth-child(5)"
+
+
+# Shared source-group adapter verified on KHU SAI GON. Hanoi uses the same structure.
+# Reaction/quote fallbacks remain configurable because no positive live sample was visible.
+zalo_source_groups:
+  message_pane: '#messageView, #chatView, [data-zalo-messages]'
+  message_row: '[data-component="bubble-message"], [data-msg-id], [data-message-id], [id^="message-frame_"], .message-item, .chat-message'
+  message_text: '[data-component="message-text-content"], .card--text, .text-message__container, [data-message-text], .text'
+  sender: '.message-sender-name, .sender-name, .message-sender, .card__sender'
+  timestamp: '.message-send-time, .send-time, time'
+  quote: '.quote-message, .quoted-message, .message-quote, .chat-quote, .quote, [data-quoted-msg-id]'
+  quoted_sender: '.quote-sender, .quote-name, .quoted-sender'
+  quoted_text: '.quote-text, .quote-content, .quoted-text'
+  reaction: '.reaction-summary, .reaction-summary img, .reaction-summary span, .reaction-item, [data-reaction], .message-reaction-count, .message-reaction-count img, .message-reaction-count span, .reaction-angry'
+  reaction_picker: '.reaction-picker, .reaction-menu, .emoji-list-wrapper, .reaction-emoji-list, [role="menu"]'
+  media_exclude: '.avatar, .zavatar, [data-ava-uid], [class*="sticker"], [class*="emoji"], [class*="reaction"], [class*="video-message"], [id*="VIDEO_PREVIEW"], .link-preview'
+  text_exclude: '.sender-name, .message-sender-name, .message-reaction-container, .reaction-summary, .reaction-picker, .send-time, time'
+  system_message: '.event-message, .system-message, [data-system="true"]'
+  scroll_container: '#messageViewContainer .transform-gpu, [data-zalo-scroll]'
+  search_result: '.conv-item, .msg-item, .search-list-item, .friend-item, [data-id="div_Conv_Item"]'
+  search_result_name: '.conv-item-title__name, .friend-name, .search-name'

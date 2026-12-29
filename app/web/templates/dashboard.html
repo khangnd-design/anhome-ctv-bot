@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anhome CTV Console — Nhatrovn Automation</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    section { scroll-margin-top: 6rem; }
+    .room-field { display: block; width: 100%; margin-top: 4px; border: 1px solid #d6d3d1; border-radius: 4px; padding: 7px 10px; background: white; font: 400 14px/20px system-ui, sans-serif; }
+    select, option { color: #292524; background-color: white; }
+    button, select, input[type="file"], input[type="checkbox"] { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .6; }
+    :focus-visible { outline: 2px solid #047857; outline-offset: 2px; }
+    #posts label { min-width: 0; }
+    #posts td:nth-child(2), #posts [role="alert"] { overflow-wrap: anywhere; }
+    #posts td:first-child { white-space: nowrap; }
+    .room-field::placeholder { color: #78716c; }
+    @media (max-width: 767px) {
+      #posts thead { display: none; }
+      #posts table, #posts tbody { display: block; }
+      #posts tr { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; padding: 8px 0; }
+      #posts td { padding: 5px 0; }
+      #posts td:nth-child(2), #posts td:last-child { grid-column: 1 / -1; }
+      #posts td:nth-child(3) { grid-area: 1 / 2; text-align: right; }
+    }
+  </style>
+</head>
+<body class="bg-stone-50 text-stone-900 antialiased">
+  <header class="sticky top-0 z-20 border-b border-stone-200 bg-white/95 backdrop-blur">
+    <div class="mx-auto flex max-w-7xl items-center justify-between px-6 py-3.5">
+      <div class="flex items-center gap-3">
+        <div class="flex h-8 w-8 items-center justify-center rounded-md bg-emerald-700 text-sm font-bold text-white">AH</div>
+        <div>
+          <h1 class="text-base font-semibold tracking-tight text-stone-900">Anhome / Nhatrovn CTV Console</h1>
+          <p class="text-xs text-stone-500">Facebook · {% if cfg and cfg.emergency_paused %}Đang tạm dừng{% elif cfg and cfg.auto_post_groups %}Đăng theo lịch{% else %}Đăng thủ công{% endif %}</p>
+        </div>
+      </div>
+
+      <nav class="hidden items-center gap-5 text-sm font-medium text-stone-600 md:flex">
+        <a href="#overview" class="hover:text-stone-900">Tổng quan</a>
+        <a href="#posts" class="hover:text-stone-900">Hàng đợi bài</a>
+        <a href="#inbox" class="hover:text-stone-900">Hộp thư &amp; Handoff</a>
+        <a href="#leads" class="hover:text-stone-900">Đơn dẫn khách</a>
+        <a href="#commissions" class="hover:text-stone-900">Hoa hồng</a>
+        <a href="#settings" class="hover:text-stone-900">Cài đặt</a>
+      </nav>
+
+      <form method="post" action="/api/emergency-pause">
+        {% if cfg and cfg.emergency_paused %}
+        <button type="submit" class="rounded-md bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800">
+          Tiếp tục chạy Bot
+        </button>
+        {% else %}
+        <button type="submit" class="rounded-md bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700">
+          Tạm dừng khẩn cấp
+        </button>
+        {% endif %}
+      </form>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-7xl space-y-8 px-6 py-6">
+    {% if cfg and cfg.emergency_paused %}
+    <div class="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+      <strong>Hệ thống đang TẠM DỪNG KHẨN CẤP.</strong> Toàn bộ tác vụ quét bài, đăng nhóm, trả lời tin nhắn và đẩy đơn Nhatrovn đã ngưng.
+    </div>
+    {% endif %}
+
+    <!-- OVERVIEW & PLATFORM SESSIONS -->
+    <section id="overview" class="space-y-4">
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="rounded-lg border border-stone-200 bg-white p-4">
+          <div class="text-xs font-medium text-stone-500">Kho phòng đã lưu</div>
+          <div class="mt-1 text-2xl font-semibold tabular-nums">{{ room_count }}</div>
+        </div>
+        <div class="rounded-lg border border-stone-200 bg-white p-4">
+          <div class="text-xs font-medium text-stone-500">Đơn dẫn khách</div>
+          <div class="mt-1 text-2xl font-semibold tabular-nums">{{ leads|length }}</div>
+        </div>
+        <div class="rounded-lg border border-stone-200 bg-white p-4">
+          <div class="text-xs font-medium text-stone-500">Tiền công trước thuế</div>
+          <div class="mt-1 text-2xl font-semibold tabular-nums">{{ total_gross|vnd }}</div>
+        </div>
+        <div class="rounded-lg border border-stone-200 bg-white p-4">
+          <div class="text-xs font-medium text-stone-500">Thực nhận sau thuế (10%)</div>
+          <div class="mt-1 text-2xl font-semibold text-emerald-700 tabular-nums">{{ total_net|vnd }}</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <!-- Platform Login Sessions -->
+        <div class="rounded-lg border border-stone-200 bg-white p-5">
+          <h2 class="text-sm font-semibold text-stone-900">Phiên đăng nhập trình duyệt</h2>
+          <p class="mt-0.5 text-xs text-stone-600">Khi Facebook yêu cầu xác minh, bot sẽ dừng đăng bài và tư vấn Messenger. Mở lại trình duyệt để xác minh thủ công.</p>
+          <div class="mt-4 divide-y divide-stone-100">
+            {% for p in platforms %}
+            <div class="flex items-center justify-between py-2.5">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="h-2.5 w-2.5 rounded-full {% if p.status == 'ready' %}bg-emerald-500{% elif p.status == 'needs_attention' %}bg-amber-500{% else %}bg-stone-300{% endif %}"></span>
+                  <span class="text-sm font-medium uppercase">{{ p.platform }}</span>
+                </div>
+                <p class="text-xs text-stone-500">{{ p.message }}</p>
+              </div>
+              <form method="post" action="/api/platforms/{{ p.platform }}/login">
+                <button type="submit" class="rounded border border-stone-300 bg-white px-3 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50">
+                  Mở trình duyệt đăng nhập
+                </button>
+              </form>
+            </div>
+            {% endfor %}
+          </div>
+          <div class="mt-3 border-t border-stone-200 pt-4">
+            <button type="button" id="check-messenger" aria-controls="messenger-result"
+                    class="rounded border border-stone-300 px-3 py-2 text-xs font-semibold hover:bg-stone-50">Quét thử Messenger</button>
+            <p class="mt-1.5 text-xs leading-5 text-stone-600">Chỉ đếm hội thoại chưa đọc trong danh sách. Lượt thử không mở hội thoại hoặc gửi tin.</p>
+            <div id="messenger-result" role="status" class="mt-2 whitespace-pre-line text-xs leading-5 text-stone-800 empty:hidden"></div>
+          </div>
+        </div>
+
+        <!-- Safe Mode vs Auto Mode Toggles -->
+        <div class="rounded-lg border border-stone-200 bg-white p-5">
+          <h2 class="text-sm font-semibold text-stone-900">Chế độ kiểm soát (Duyệt tay ↔ Tự động)</h2>
+          <p class="mt-0.5 text-xs text-stone-600">Các thay đổi có hiệu lực sau khi lưu.</p>
+          <form method="post" action="/api/settings/toggles" class="mt-4 space-y-3">
+            <label class="flex items-center justify-between rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
+              <span>Tự động đổi SĐT &amp; tên liên hệ trong bài mẫu (Bước 1)</span>
+              <input type="checkbox" name="auto_replace_contact_name" value="true" {% if cfg and cfg.auto_replace_contact_name %}checked{% endif %} class="h-4 w-4 accent-emerald-700" />
+            </label>
+            <label class="flex items-center justify-between rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
+              <span>Tự động đăng bài lên hội nhóm FB (Bước 1)</span>
+              <input type="checkbox" name="auto_post_groups" value="true" {% if cfg and cfg.auto_post_groups %}checked{% endif %} class="h-4 w-4 accent-emerald-700" />
+            </label>
+            <label class="flex cursor-pointer items-center justify-between gap-3 rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
+              <span>Tự động tư vấn tin nhắn Facebook Messenger (chỉ chưa đọc &amp; chưa kết bạn)</span>
+              <input type="checkbox" name="auto_reply_fb_messenger" value="true" {% if cfg and cfg.auto_reply_fb_messenger %}checked{% endif %} class="h-4 w-4 shrink-0 accent-emerald-700" />
+            </label>
+            <input type="hidden" name="rental_trigger_enabled" value="false" />
+            <label class="flex cursor-pointer items-center justify-between gap-3 rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
+              <span>Bật bộ lọc Trigger chủ đề thuê trọ (FB &amp; Zalo)
+                <span class="mt-1 block text-xs text-amber-800">Khi tắt, bot có thể trả lời cả tin nhắn cá nhân ngoài chủ đề thuê trọ.</span>
+              </span>
+              <input type="checkbox" name="rental_trigger_enabled" value="true" {% if cfg and cfg.rental_trigger_enabled %}checked{% endif %} class="h-4 w-4 shrink-0 accent-emerald-700" />
+            </label>
+            <label class="flex items-center justify-between rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
+              <span>Tự động đẩy đơn khách lên web Nhatrovn (Bước 2)</span>
+              <input type="checkbox" name="auto_submit_nhatrovn" value="true" {% if cfg and cfg.auto_submit_nhatrovn %}checked{% endif %} class="h-4 w-4 accent-emerald-700" />
+            </label>
+            <input type="hidden" name="golden_hours_enabled" value="false" />
+            <label class="flex items-center justify-between rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
+              <span>Ưu tiên xếp lịch Khung giờ vàng ({{ golden_hours_text }})</span>
+              <input type="checkbox" name="golden_hours_enabled" value="true" {% if cfg and cfg.golden_hours_enabled %}checked{% endif %} class="h-4 w-4 accent-emerald-700" />
+            </label>
+            <label class="flex items-center justify-between rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
+              <span>Tự động nhắn báo chị điều phối qua Zalo (Bước 2)</span>
+              <input type="checkbox" name="auto_notify_coordinator" value="true" {% if cfg and cfg.auto_notify_coordinator %}checked{% endif %} class="h-4 w-4 accent-emerald-700" />
+            </label>
+            <label class="flex items-center justify-between rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
+              <span>Tự động gửi SĐT bạn dẫn cho khách khi Nhatrovn phân công</span>
+              <input type="checkbox" name="auto_notify_guide_to_customer" value="true" {% if cfg and cfg.auto_notify_guide_to_customer %}checked{% endif %} class="h-4 w-4 accent-emerald-700" />
+            </label>
+            <label class="flex items-center justify-between rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
+              <span>Tự động nhắn chăm sóc khách sau khi xem (Bước 3)</span>
+              <input type="checkbox" name="auto_followup" value="true" {% if cfg and cfg.auto_followup %}checked{% endif %} class="h-4 w-4 accent-emerald-700" />
+            </label>
+            <button type="submit" class="w-full rounded-md bg-stone-900 py-2 text-xs font-semibold text-white hover:bg-stone-800">
+              Lưu cấu hình chế độ chạy
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- POST QUEUE (STEP 1) -->
+    <section id="posts" class="rounded-lg border border-stone-200 bg-white p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-base font-semibold text-stone-900">Bước 1 — Đăng bài lên nhóm Facebook</h2>
+          <p class="mt-1 text-xs text-stone-600">Nhập một liên kết để chỉ đăng vào nhóm đó. Nếu để trống, bot chọn lần lượt các nhóm trong <a class="underline" href="#settings">Cài đặt</a> và xếp lịch cách nhau {{ cfg.min_delay_minutes }}–{{ cfg.max_delay_minutes }} phút.</p>
+          {% if source_zalo_groups %}
+          <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+            <span class="font-medium text-stone-500">Group Zalo nguồn:</span>
+            {% for g in source_zalo_groups %}
+            <a href="{{ g.url }}" target="_blank" rel="noopener noreferrer" class="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-100">{{ g.name }}</a>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if group_summary and group_summary.total > 0 %}
+          <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+            <span class="rounded bg-stone-100 px-2 py-0.5 text-stone-700">Sài Gòn: <strong>{{ group_summary.eligible_sai_gon }}</strong></span>
+            <span class="rounded bg-stone-100 px-2 py-0.5 text-stone-700">Thủ Đức &amp; Bình Dương: <strong>{{ group_summary.eligible_thu_duc_binh_duong }}</strong></span>
+            <span class="rounded bg-stone-100 px-2 py-0.5 text-stone-700">Hà Nội: <strong>{{ group_summary.eligible_ha_noi }}</strong></span>
+            {% if group_summary.unknown > 0 %}
+            <span class="rounded bg-amber-100 px-2 py-0.5 font-medium text-amber-900">Chưa rõ tên: <strong>{{ group_summary.unknown }}</strong></span>
+            {% endif %}
+            <button type="button" id="sync-fb-groups" data-sync-fb-groups class="rounded border border-sky-600 bg-white px-2.5 py-0.5 text-xs font-semibold text-sky-800 hover:bg-sky-50">Quét tên nhóm FB (1 lần)</button>
+            <span id="sync-fb-groups-status" data-sync-fb-status class="text-xs text-stone-600"></span>
+          </div>
+          {% endif %}
+          {% if not target_groups_text %}<p class="mt-1 text-xs text-amber-800">Chưa có nhóm đích. Bài không có liên kết sẽ được lưu dưới dạng bản nháp.</p>{% endif %}
+        </div>
+        {% if posts %}
+        <form method="post" action="/api/posts/clear" onsubmit="return confirm('Xác nhận xóa toàn bộ bài đăng và kho phòng?')">
+          <button type="submit" class="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100">Xóa tất cả</button>
+        </form>
+        {% endif %}
+      </div>
+
+      <div class="mt-4 rounded-md border border-stone-200 bg-stone-50 p-3">
+        <h3 class="text-sm font-semibold text-stone-900">Bài mẫu từ group Zalo nguồn</h3>
+        {% if source_zalo_groups_error %}<p role="alert" class="mt-2 text-xs text-rose-700">{{ source_zalo_groups_error }}</p>{% endif %}
+        <p class="mt-1 text-xs leading-5 text-stone-600">Đọc bài và ảnh phòng, bỏ ảnh web nội bộ và bài hết phòng. Bài mới được duyệt sẵn và xếp lịch theo khu vực. Việc đăng Facebook vẫn theo công tắc tự đăng và giới hạn bài/ngày.</p>
+        <form method="post" action="/api/zalo/group-settings" class="mt-3 flex flex-wrap items-end gap-3 text-xs text-stone-700">
+          <label class="flex items-center gap-2 self-center">
+            <input type="checkbox" name="auto_scrape_zalo_groups" value="true" {% if cfg and cfg.auto_scrape_zalo_groups %}checked{% endif %} class="h-4 w-4 accent-emerald-700" />
+            <span>Tự động quét group Zalo nguồn</span>
+          </label>
+          <label>Chu kỳ quét (phút)
+            <input type="number" name="zalo_group_scrape_interval_minutes" min="1" max="1440" required value="{{ cfg.zalo_group_scrape_interval_minutes if cfg else 15 }}" class="room-field w-24 tabular-nums" />
+          </label>
+          <fieldset class="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <legend class="mb-1 text-stone-500">Group được quét</legend>
+            {% for group in source_zalo_groups if group.zone %}
+            <label class="flex items-center gap-2">
+              <input type="checkbox" name="enabled_group_keys" value="{{ group.key }}" {% if group.enabled %}checked{% endif %} class="h-4 w-4 accent-emerald-700" />
+              <span>{{ group.source_region }}</span>
+            </label>
+            {% endfor %}
+          </fieldset>
+          <button type="submit" {% if source_zalo_groups_error %}disabled{% endif %} class="rounded border border-stone-300 bg-white px-3 py-2 font-medium hover:bg-stone-100">Lưu cấu hình quét</button>
+        </form>
+        <div class="mt-3 flex flex-wrap items-center gap-3">
+          <button type="button" id="scrape-zalo-groups" aria-controls="zalo-group-scan-result" {% if source_zalo_groups_error or (cfg and cfg.emergency_paused) %}disabled{% endif %} class="rounded border border-sky-600 bg-white px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-50">Quét group Zalo ngay</button>
+          <span class="text-xs text-stone-500">Quét ngay dùng cấu hình đã lưu. Lần đầu lấy tối đa 15 bài mỗi group.</span>
+        </div>
+        <div id="zalo-group-scan-result" role="status" aria-live="polite" aria-atomic="true" class="mt-2 whitespace-pre-line text-xs leading-5 text-stone-700 empty:hidden"></div>
+      </div>
+
+      <form method="post" action="/api/rooms/manual" enctype="multipart/form-data"
+            class="mt-4 grid grid-cols-1 gap-3 border-y border-stone-200 py-4 text-xs font-medium text-stone-700 sm:grid-cols-2 lg:grid-cols-12">
+        <label class="lg:col-span-3">Tỉnh, thành phố
+          <select name="region" class="room-field">
+            <option>Hồ Chí Minh</option>
+            <option>Hà Nội</option>
+            <option>Bình Dương</option>
+            <option>Cần Thơ</option>
+            <option>Đà Nẵng</option>
+          </select>
+        </label>
+        <label class="lg:col-span-2">Quận, huyện
+          <input name="district" placeholder="Bình Thạnh" class="room-field" />
+        </label>
+        <label class="lg:col-span-4">Vị trí cụ thể
+          <input name="exact_address" placeholder="Tự lấy từ bài đăng nếu để trống" class="room-field" />
+        </label>
+        <label class="lg:col-span-3">Giá thuê (đồng/tháng)
+          <input name="price_vnd" type="number" min="0" placeholder="Tự lấy từ bài đăng" class="room-field tabular-nums" />
+        </label>
+        <label class="sm:col-span-2 lg:col-span-7">Nội dung bài đăng
+          <textarea name="raw_caption" rows="4" required placeholder="Dán bài mẫu có mô tả phòng, giá và địa chỉ…" class="room-field"></textarea>
+        </label>
+        <div class="min-w-0 sm:col-span-2 lg:col-span-5">
+          <label for="room-images">Ảnh phòng <span class="font-normal text-stone-500">· Chọn nhiều ảnh JPG, PNG hoặc WebP</span></label>
+          <input type="file" name="images" multiple accept="image/*" id="room-images"
+                 class="mt-1 block w-full text-stone-600 file:mr-3 file:cursor-pointer file:rounded file:border file:border-stone-300 file:bg-stone-50 file:px-3 file:py-2 file:font-medium file:text-stone-800 hover:file:bg-stone-100" />
+          <div id="room-preview" class="mt-2 flex gap-1.5 overflow-x-auto" aria-live="polite"></div>
+        </div>
+        <label class="lg:col-span-3">Khu vực nguồn (lọc nhóm FB)
+          <select name="source_zone" class="room-field">
+            <option value="auto">Tự nhận diện theo bài (Auto)</option>
+            <option value="sai_gon">KHU SÀI GÒN (SG + TĐ/BD + Chung)</option>
+            <option value="thu_duc_binh_duong">KHU THỦ ĐỨC &amp; BÌNH DƯƠNG (Chỉ TĐ/BD)</option>
+            <option value="ha_noi">KHU HÀ NỘI (HN + Chung)</option>
+            <option value="all">Không lọc khu vực (theo thứ tự)</option>
+          </select>
+        </label>
+        <label class="lg:col-span-3">Liên kết nhóm Facebook
+          <input type="url" name="target_group_url" placeholder="Để trống để lọc theo khu vực" class="room-field" />
+        </label>
+        <label class="lg:col-span-2">Số nhóm tối đa
+          <input name="queue_group_count" type="number" min="1" value="1" required class="room-field tabular-nums disabled:bg-stone-100" />
+        </label>
+        <div class="flex flex-col gap-1.5 lg:col-span-2 lg:pt-1">
+          <label class="flex items-center gap-2">
+            <input type="hidden" name="queue_all_matched" value="false" />
+            <input type="checkbox" name="queue_all_matched" value="true" checked class="h-4 w-4 shrink-0 accent-sky-700" />
+            <span>Rải toàn bộ nhóm khớp</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input type="checkbox" name="replace_contact_name" value="true" {% if cfg and cfg.auto_replace_contact_name %}checked{% endif %} class="h-4 w-4 shrink-0 accent-emerald-700" />
+            <span>Đổi tên sang tên CTV</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input type="checkbox" name="use_golden_hours" value="true" {% if cfg and cfg.golden_hours_enabled %}checked{% endif %} class="h-4 w-4 shrink-0 accent-amber-600" />
+            <span>Khung giờ vàng</span>
+          </label>
+        </div>
+        <button type="submit" class="self-end rounded-md bg-emerald-700 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-800 lg:col-span-2">
+          Thêm vào hàng đợi
+        </button>
+      </form>
+
+      <div class="mt-4 overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="border-b border-stone-200 text-xs uppercase text-stone-500">
+            <tr>
+              <th class="py-2 pr-3">ID</th>
+              <th class="py-2 pr-3">Nội dung và ảnh</th>
+              <th class="py-2 pr-3">Trạng thái</th>
+              <th class="py-2 text-right">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-stone-100">
+            {% for post in posts %}
+            <tr>
+              <td class="py-2.5 pr-3 tabular-nums text-stone-500">#{{ post.id }}</td>
+              <td class="max-w-xl py-2.5 pr-3">
+                <div class="line-clamp-2 whitespace-pre-line text-stone-800">{{ post.caption_to_post }}</div>
+                <div class="mt-0.5 text-xs text-stone-600">{{ post.target_group_url or 'Bản nháp chưa chọn nhóm' }}</div>
+                {% set source_room = rooms_by_id.get(post.room_id) if rooms_by_id else None %}
+                {% if source_room and source_room.source_region %}<div class="mt-0.5 text-xs text-stone-500">Nguồn {{ source_room.source_region }}</div>{% endif %}
+                {% set photos = post.image_paths_json|image_urls %}
+                {% if photos %}
+                <div class="mt-2 flex flex-wrap gap-1.5">
+                  {% for url in photos %}
+                  <a href="{{ url }}" target="_blank" rel="noopener noreferrer">
+                    <img src="{{ url }}" alt="Ảnh {{ loop.index }} của bài {{ post.id }}" width="56" height="48" loading="lazy" class="h-12 w-14 rounded border border-stone-200 object-cover" />
+                  </a>
+                  {% endfor %}
+                </div>
+                {% endif %}
+              </td>
+              <td class="py-2.5 pr-3">
+                <span data-status="{{ post.status }}" class="inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium
+                  {% if post.status == 'posted' %}bg-emerald-100 text-emerald-800
+                  {% elif post.status == 'approved' %}bg-sky-100 text-sky-800
+                  {% elif post.status == 'failed' %}bg-rose-100 text-rose-800
+                  {% else %}bg-amber-100 text-amber-800{% endif %}">
+                  {{ {'pending_approval': 'Chờ duyệt', 'approved': 'Đã duyệt', 'posted': 'Đã đăng', 'skipped': 'Đã bỏ qua', 'failed': 'Đăng lỗi'}.get(post.status, post.status) }}
+                </span>
+                {% if post.posted_at or (post.scheduled_at and post.target_group_url and post.status != 'skipped') %}
+                <div class="mt-1 whitespace-nowrap text-xs tabular-nums text-stone-600">{{ 'Đã gửi' if post.posted_at else 'Lịch' }} {{ (post.posted_at or post.scheduled_at).strftime('%d/%m %H:%M') }}</div>
+                {% endif %}
+                {% if post.error_message %}<p class="mt-1 max-w-xs text-xs text-rose-700" role="alert">{{ post.error_message }}</p>{% endif %}
+              </td>
+              <td class="py-2.5 md:w-2/5 xl:w-[45%]">
+                <div class="flex flex-wrap items-center gap-1.5 md:justify-end">
+                {% if post.status in ['pending_approval', 'approved', 'failed'] and post.target_group_url %}
+                <button type="button" data-dry-run="/api/posts/{{ post.id }}/dry-run" aria-controls="dry-result-{{ post.id }}"
+                        {% if cfg.emergency_paused %}disabled{% endif %}
+                        class="rounded border border-sky-600 bg-white px-2.5 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-50">
+                  Test thử (không đăng)
+                </button>
+                <form method="post" action="/api/posts/{{ post.id }}/publish-now" onsubmit="this.querySelector('button').disabled=true; this.querySelector('button').textContent='Đang đăng…'">
+                  <button {% if cfg.emergency_paused %}disabled{% endif %} class="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-800">Đăng tự động ngay</button>
+                </form>
+                {% if cfg.auto_post_groups and post.status == 'pending_approval' %}
+                <form method="post" action="/api/posts/{{ post.id }}/approve">
+                  <button class="rounded border border-emerald-700 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-50">Duyệt đăng theo lịch</button>
+                </form>
+                {% endif %}
+                {% endif %}
+                <button type="button" onclick="copyCaption({{ post.id }}, this)" class="rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50">
+                  Sao chép
+                </button>
+                <textarea id="caption-{{ post.id }}" class="hidden">{{ post.caption_to_post }}</textarea>
+                {% if post.target_group_url and post.target_group_url.startswith('http') %}
+                <a href="{{ post.target_group_url }}" target="_blank" rel="noopener noreferrer" class="inline-block rounded border border-sky-300 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800 hover:bg-sky-100">
+                  Mở nhóm
+                </a>
+                {% endif %}
+                {% if post.status != 'posted' %}
+                <form method="post" action="/api/posts/{{ post.id }}/mark-posted" class="inline">
+                  <button class="rounded border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50">Đã đăng</button>
+                </form>
+                <form method="post" action="/api/posts/{{ post.id }}/skip" class="inline">
+                  <button class="rounded border border-stone-300 px-2.5 py-1 text-xs text-stone-600 hover:bg-stone-50">Bỏ qua</button>
+                </form>
+                {% endif %}
+                {% set room_obj = rooms_by_id.get(post.room_id) if rooms_by_id else None %}
+                {% if room_obj %}
+                <form method="post" action="/api/rooms/{{ room_obj.id }}/toggle-sold-out" class="inline">
+                  {% if room_obj.status == 'sold_out' %}
+                  <button class="rounded border border-amber-400 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100">Mở lại phòng</button>
+                  {% else %}
+                  <button class="rounded border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-50">Hết phòng (😡)</button>
+                  {% endif %}
+                </form>
+                {% endif %}
+                <form method="post" action="/api/posts/{{ post.id }}/delete" class="inline" onsubmit="return confirm('Xác nhận xóa bài đăng này?')">
+                  <button class="rounded border border-rose-300 px-2.5 py-1 text-xs text-rose-700 hover:bg-rose-50">Xóa</button>
+                </form>
+                </div>
+                <div id="dry-result-{{ post.id }}" role="status" aria-live="polite" class="mt-2 text-xs leading-5 empty:hidden md:text-right"></div>
+              </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="4" class="py-6 text-center text-xs text-stone-400">Chưa có bài viết nào trong hàng đợi.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- INBOX & HANDOFF (STEP 1B) -->
+    <section id="inbox" class="rounded-lg border border-stone-200 bg-white p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-base font-semibold text-stone-900">Bước 1B — Hộp thư tư vấn (Messenger &amp; Zalo) &amp; Human Handoff</h2>
+        {% if conversations %}
+        <form method="post" action="/api/conversations/clear" onsubmit="return confirm('Xác nhận xóa toàn bộ lịch sử hộp thư?')">
+          <button type="submit" class="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100">Xóa tất cả</button>
+        </form>
+        {% endif %}
+      </div>
+      <div class="mt-3 overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="border-b border-stone-200 text-xs uppercase text-stone-500">
+            <tr>
+              <th class="py-2 pr-3">Kênh</th>
+              <th class="py-2 pr-3">Khách hàng</th>
+              <th class="py-2 pr-3">Trạng thái Bot</th>
+              <th class="py-2 pr-3">Lý do chuyển người thật</th>
+              <th class="py-2 text-right">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-stone-100">
+            {% for c in conversations %}
+            <tr>
+              <td class="py-2.5 pr-3 uppercase text-xs font-semibold text-stone-600">{{ c.channel }}</td>
+              <td class="py-2.5 pr-3 font-medium">{{ c.customer_name }}</td>
+              <td class="py-2.5 pr-3">
+                {% if c.bot_paused %}
+                <span class="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-medium text-rose-800">Đang tạm dừng (Người rep)</span>
+                {% else %}
+                <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">Bot đang tư vấn</span>
+                {% endif %}
+              </td>
+              <td class="py-2.5 pr-3 text-xs text-stone-600">{{ c.handoff_reason or "—" }}</td>
+              <td class="py-2.5 text-right space-x-1 whitespace-nowrap">
+                <form method="post" action="/api/conversations/{{ c.id }}/toggle-pause" class="inline">
+                  <button class="rounded border border-stone-300 px-2.5 py-1 text-xs font-medium hover:bg-stone-50">
+                    {% if c.bot_paused %}Bật lại Bot{% else %}Tạm dừng Bot{% endif %}
+                  </button>
+                </form>
+                <form method="post" action="/api/conversations/{{ c.id }}/delete" class="inline" onsubmit="return confirm('Xác nhận xóa hội thoại này?')">
+                  <button class="rounded border border-rose-300 px-2.5 py-1 text-xs text-rose-700 hover:bg-rose-50">Xóa</button>
+                </form>
+              </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="5" class="py-6 text-center text-xs text-stone-400">Chưa có hội thoại nào.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- LEADS & COORDINATION (STEP 2 & 3) -->
+    <section id="leads" class="rounded-lg border border-stone-200 bg-white p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-base font-semibold text-stone-900">Bước 2 &amp; 3 — Đơn dẫn khách Nhatrovn &amp; Điều phối</h2>
+        {% if leads %}
+        <form method="post" action="/api/leads/clear" onsubmit="return confirm('Xác nhận xóa toàn bộ đơn dẫn khách?')">
+          <button type="submit" class="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100">Xóa tất cả</button>
+        </form>
+        {% endif %}
+      </div>
+
+      <form method="post" action="/api/leads/manual" class="mt-4 grid grid-cols-1 gap-3 rounded-md border border-stone-200 bg-stone-50 p-4 md:grid-cols-7">
+        <input name="customer_name" required placeholder="Tên khách" class="rounded border border-stone-300 bg-white px-2.5 py-1.5 text-sm" />
+        <input name="customer_phone" required placeholder="SĐT khách" class="rounded border border-stone-300 bg-white px-2.5 py-1.5 text-sm" />
+        <input name="viewing_date" type="date" title="Ngày đi xem" class="rounded border border-stone-300 bg-white px-2.5 py-1.5 text-sm" />
+        <input name="viewing_time" placeholder="Giờ xem (VD: 17:00)" class="rounded border border-stone-300 bg-white px-2.5 py-1.5 text-sm" />
+        <input name="preferred_area" placeholder="Khu vực / Căn" class="rounded border border-stone-300 bg-white px-2.5 py-1.5 text-sm" />
+        <input name="budget_vnd" type="number" placeholder="Giá phòng (VNĐ)" class="rounded border border-stone-300 bg-white px-2.5 py-1.5 text-sm" />
+        <button type="submit" class="rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-800">
+          + Tạo đơn khách
+        </button>
+      </form>
+
+      <div class="mt-4 overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="border-b border-stone-200 text-xs uppercase text-stone-500">
+            <tr>
+              <th class="py-2 pr-3">Khách hàng</th>
+              <th class="py-2 pr-3">SĐT</th>
+              <th class="py-2 pr-3">Ngày đi xem</th>
+              <th class="py-2 pr-3">Giờ đi xem</th>
+              <th class="py-2 pr-3">Trạng thái Nhatrovn</th>
+              <th class="py-2 text-right">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-stone-100">
+            {% for l in leads %}
+            <tr>
+              <td class="py-2.5 pr-3 font-medium">
+                {{ l.customer_name }}
+                <div class="text-xs font-normal text-stone-500">{{ l.preferred_area }} • {{ l.occupants_count or 2 }} người / {{ l.vehicles_count or 2 }} xe • {{ l.move_in_timeline or 'Xem xong mới chọn' }}</div>
+                {% if l.room_summary and l.room_summary != l.preferred_area %}<div class="text-xs font-normal text-stone-600">{{ l.room_summary }}</div>{% endif %}
+                {% if l.guide_phone %}<div class="mt-0.5 text-xs font-medium text-emerald-800">Bạn dẫn: {{ l.guide_name }} ({{ l.guide_phone }})</div>{% endif %}
+                {% if l.result_feedback %}<div class="mt-0.5 text-xs text-amber-800">Ghi chú KQ: {{ l.result_feedback }}</div>{% endif %}
+              </td>
+              <td class="py-2.5 pr-3 tabular-nums">{{ l.customer_phone }}</td>
+              <td class="py-2.5 pr-3 tabular-nums">{{ l.viewing_date or "—" }}</td>
+              <td class="py-2.5 pr-3">{{ l.viewing_time or "—" }}</td>
+              <td class="py-2.5 pr-3">
+                <span class="rounded-full px-2.5 py-0.5 text-xs font-medium
+                  {% if l.nhatrovn_status == 'success' %}bg-emerald-100 text-emerald-800
+                  {% elif l.nhatrovn_status == 'cancelled' %}bg-rose-100 text-rose-800
+                  {% elif l.nhatrovn_status == 'viewed_not_closed' %}bg-amber-100 text-amber-800
+                  {% else %}bg-stone-100 text-stone-700{% endif %}">
+                  {{ l.nhatrovn_status }}
+                </span>
+              </td>
+              <td class="py-2.5 text-right space-x-1 whitespace-nowrap">
+                {% if l.nhatrovn_status in ['pending_approval', 'approved'] %}
+                <button type="button" data-lead-action="/api/leads/{{ l.id }}/dry-run" data-lead-target="lead-status-{{ l.id }}" class="rounded border border-sky-600 bg-white px-2 py-1 text-xs font-medium text-sky-800 hover:bg-sky-50">Test tìm căn</button>
+                <button type="button" data-lead-action="/api/leads/{{ l.id }}/submit-now" data-lead-confirm="Xác nhận tìm đúng căn và bấm Chấp nhận gửi đơn này lên quanly.nhatrovn.vn?" data-lead-target="lead-status-{{ l.id }}" class="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-800">Đẩy Nhatrovn</button>
+                {% endif %}
+                {% if l.nhatrovn_status == 'pending_approval' %}
+                <form method="post" action="/api/leads/{{ l.id }}/approve" class="inline">
+                  <button class="rounded border border-emerald-700 px-2 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-50">Duyệt tự đẩy</button>
+                </form>
+                {% elif l.nhatrovn_status != 'success' %}
+                <form method="post" action="/api/leads/{{ l.id }}/mark-success" class="inline-flex items-center gap-1">
+                  <input type="number" name="room_price_vnd" value="{{ l.budget_vnd or 3500000 }}" class="w-24 rounded border border-stone-300 px-2 py-0.5 text-xs tabular-nums" />
+                  <input type="hidden" name="contract_months" value="6" />
+                  <button class="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-800">Chốt thành công</button>
+                </form>
+                {% endif %}
+                {% if l.guide_phone and not l.guide_notified_customer_at %}
+                <form method="post" action="/api/leads/{{ l.id }}/notify-guide" class="inline">
+                  <button class="rounded border border-emerald-600 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100">Gửi SĐT bạn dẫn</button>
+                </form>
+                {% endif %}
+                <form method="post" action="/api/leads/{{ l.id }}/delete" class="inline" onsubmit="return confirm('Xác nhận xóa đơn dẫn khách này?')">
+                  <button class="rounded border border-rose-300 px-2.5 py-1 text-xs text-rose-700 hover:bg-rose-50">Xóa</button>
+                </form>
+                <p id="lead-status-{{ l.id }}" class="mt-1 whitespace-normal text-left text-xs text-stone-600 empty:hidden"></p>
+              </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6" class="py-6 text-center text-xs text-stone-400">Chưa có đơn dẫn khách nào.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- COMMISSIONS -->
+    <section id="commissions" class="rounded-lg border border-stone-200 bg-white p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-base font-semibold text-stone-900">Bảng Hoa hồng Anhome (Thanh toán Thứ Tư hàng tuần • Mốc cắt 9h00 Thứ Tư)</h2>
+          <p class="mt-0.5 text-xs text-stone-500">Áp dụng cho hợp đồng ≥ 6 tháng đã xác nhận thanh toán; khấu trừ 10% thuế TNCN theo quy định Anhome.</p>
+        </div>
+        {% if commissions %}
+        <form method="post" action="/api/commissions/clear" onsubmit="return confirm('Xác nhận xóa toàn bộ bảng hoa hồng?')">
+          <button type="submit" class="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100">Xóa tất cả</button>
+        </form>
+        {% endif %}
+      </div>
+      <div class="mt-4 overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="border-b border-stone-200 text-xs uppercase text-stone-500">
+            <tr>
+              <th class="py-2 pr-3">Mã đơn</th>
+              <th class="py-2 pr-3">Giá phòng</th>
+              <th class="py-2 pr-3">Tiền công</th>
+              <th class="py-2 pr-3">Thuế TNCN (10%)</th>
+              <th class="py-2 pr-3">Thực nhận</th>
+              <th class="py-2 pr-3">Kỳ trả (Thứ Tư)</th>
+              <th class="py-2 text-right">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-stone-100 tabular-nums">
+            {% for c in commissions %}
+            <tr>
+              <td class="py-2.5 pr-3">#{{ c.lead_id }}</td>
+              <td class="py-2.5 pr-3">{{ c.room_price_vnd|vnd }}</td>
+              <td class="py-2.5 pr-3">{{ c.gross_commission_vnd|vnd }}</td>
+              <td class="py-2.5 pr-3 text-rose-700">-{{ c.pit_tax_vnd|vnd }}</td>
+              <td class="py-2.5 pr-3 font-semibold text-emerald-700">{{ c.net_commission_vnd|vnd }}</td>
+              <td class="py-2.5 pr-3">{{ c.payout_wednesday_date }}</td>
+              <td class="py-2.5 text-right">
+                <form method="post" action="/api/commissions/{{ c.id }}/delete" class="inline" onsubmit="return confirm('Xác nhận xóa mục hoa hồng này?')">
+                  <button class="rounded border border-rose-300 px-2.5 py-1 text-xs text-rose-700 hover:bg-rose-50">Xóa</button>
+                </form>
+              </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="7" class="py-6 text-center text-xs text-stone-400">Chưa có giao dịch thành công nào được ghi nhận.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="settings" class="rounded-lg border border-stone-200 bg-white p-5">
+      <h2 class="text-base font-semibold text-stone-900">Cài đặt CTV, Hội nhóm &amp; Bộ não AI (Muse Web)</h2>
+      <form method="post" action="/api/settings" class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div>
+          <label class="block text-xs font-medium text-stone-600">Họ tên CTV</label>
+          <input name="ctv_name" value="{{ cfg.ctv_name if cfg else '' }}" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">SĐT CTV (dùng để tự thay vào bài đăng)</label>
+          <input name="ctv_phone" value="{{ cfg.ctv_phone if cfg else '' }}" placeholder="09xxxxxxxx" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">Tên Zalo chị điều phối (để tự nhắn báo lịch)</label>
+          <input name="coordinator_zalo_name" value="{{ cfg.coordinator_zalo_name if cfg else '' }}" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm" />
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <div>
+            <label class="block text-xs font-medium text-stone-600">Max bài/ngày</label>
+            <input name="max_posts_per_day" type="number" value="{{ cfg.max_posts_per_day if cfg else 10 }}" class="mt-1 w-full rounded border border-stone-300 px-2 py-1.5 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-stone-600">Nghỉ tối thiểu (phút)</label>
+            <input name="min_delay_minutes" type="number" value="{{ cfg.min_delay_minutes if cfg else 15 }}" class="mt-1 w-full rounded border border-stone-300 px-2 py-1.5 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-stone-600">Nghỉ tối đa (phút)</label>
+            <input name="max_delay_minutes" type="number" value="{{ cfg.max_delay_minutes if cfg else 45 }}" class="mt-1 w-full rounded border border-stone-300 px-2 py-1.5 text-sm" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">Danh sách Group FB nguồn (mỗi dòng 1 link)</label>
+          <textarea name="source_fb_groups" rows="3" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm">{{ source_groups_text }}</textarea>
+        </div>
+        <div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label for="target-fb-groups-input" class="block text-xs font-medium text-stone-600">Danh sách Hội nhóm phòng trọ FB đích (mỗi dòng 1 link hoặc <code>Tên nhóm | Link</code>)</label>
+            <button type="button" data-sync-fb-groups class="rounded border border-sky-600 bg-white px-2.5 py-0.5 text-xs font-semibold text-sky-800 hover:bg-sky-50">Lưu &amp; Quét tên nhóm FB</button>
+          </div>
+          <textarea id="target-fb-groups-input" name="target_fb_groups" rows="6" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm">{{ target_groups_text }}</textarea>
+          <p data-sync-fb-status class="mt-1 text-xs text-stone-600 empty:hidden"></p>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">Khung giờ vàng đăng bài (cách nhau bằng dấu phẩy, HH:MM)</label>
+          <input name="golden_hours" value="{{ golden_hours_text }}" placeholder="06:30, 11:45, 20:45, 00:00" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm tabular-nums" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">Bộ não AI (LLM Provider)</label>
+          <select name="llm_provider" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm">
+            <option value="muse_web" {% if cfg and cfg.llm_provider == 'muse_web' %}selected{% endif %}>Muse Web UI (Mặc định - không giới hạn token)</option>
+            <option value="ollama" {% if cfg and cfg.llm_provider == 'ollama' %}selected{% endif %}>Ollama Local (Dự phòng)</option>
+            <option value="openai_compatible" {% if cfg and cfg.llm_provider == 'openai_compatible' %}selected{% endif %}>OpenAI-Compatible API (Dự phòng)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">Muse Web URL</label>
+          <input name="muse_web_url" value="{{ cfg.muse_web_url if cfg else 'https://muse.ai' }}" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">Ollama URL / Model (dự phòng)</label>
+          <div class="mt-1 grid grid-cols-2 gap-2">
+            <input name="ollama_base_url" value="{{ cfg.ollama_base_url if cfg else 'http://localhost:11434' }}" class="rounded border border-stone-300 px-2.5 py-1.5 text-sm" />
+            <input name="ollama_model" value="{{ cfg.ollama_model if cfg else 'qwen2.5:7b' }}" class="rounded border border-stone-300 px-2.5 py-1.5 text-sm" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">OpenAI-Compatible URL / Model (dự phòng)</label>
+          <div class="mt-1 grid grid-cols-2 gap-2">
+            <input name="openai_base_url" value="{{ cfg.openai_base_url if cfg else '' }}" placeholder="https://api.../v1" class="rounded border border-stone-300 px-2.5 py-1.5 text-sm" />
+            <input name="openai_model" value="{{ cfg.openai_model if cfg else 'gpt-4o-mini' }}" class="rounded border border-stone-300 px-2.5 py-1.5 text-sm" />
+          </div>
+          <input name="openai_api_key" type="password" placeholder="API Key (để trống nếu giữ nguyên)" class="mt-2 w-full rounded border border-stone-300 px-2.5 py-1.5 text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">Facebook Fanpage Official API — Verify Token (Webhook: <code>/webhook/facebook</code>)</label>
+          <input name="fb_verify_token" value="{{ cfg.fb_verify_token if cfg else 'anhome_ctv_verify' }}" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-stone-600">Facebook Fanpage Page Access Token (Meta Developer)</label>
+          <input name="fb_page_access_token" type="password" placeholder="Dán Page Access Token (để trống nếu giữ nguyên)" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm" />
+        </div>
+        <label class="text-xs font-medium text-stone-600">Trình duyệt Facebook và Messenger
+          <select name="fb_browser_channel" class="mt-1 w-full rounded border border-stone-300 bg-white px-3 py-1.5 text-sm">
+            {% for key, label in [('chrome', 'Google Chrome'), ('msedge', 'Microsoft Edge'), ('chromium', 'Chromium')] %}
+            <option value="{{ key }}" {% if cfg and cfg.fb_browser_channel == key %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          <span class="mt-1 block font-normal">Sau khi lưu thay đổi, mở lại phiên đăng nhập Facebook để dùng trình duyệt mới.</span>
+        </label>
+        <label class="min-w-0 text-xs font-medium text-stone-600">Từ khóa Trigger thuê trọ bổ sung (FB &amp; Zalo)
+          <textarea name="rental_trigger_keywords" rows="3" maxlength="4000" placeholder="Ví dụ Rạch Chiếc, Khu công nghệ cao" class="room-field">{{ cfg.rental_trigger_keywords if cfg else '' }}</textarea>
+          <span class="mt-1 block font-normal">Mỗi cụm từ một dòng hoặc cách nhau bằng dấu phẩy. Bot vẫn dùng bộ từ khóa mặc định.</span>
+        </label>
+        <div class="md:col-span-2 flex items-center gap-3">
+          <button type="submit" class="rounded-md bg-emerald-700 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-800">
+            Lưu tất cả cài đặt
+          </button>
+        </div>
+      </form>
+    </section>
+  </main>
+  <script>
+    const scanZaloGroups = document.getElementById('scrape-zalo-groups');
+    scanZaloGroups.addEventListener('click', async () => {
+      if (scanZaloGroups.disabled) return;
+      const output = document.getElementById('zalo-group-scan-result');
+      scanZaloGroups.disabled = true;
+      output.setAttribute('aria-busy', 'true');
+      output.classList.remove('text-rose-700');
+      output.textContent = 'Đang đọc bài và ảnh từ group Zalo nguồn…';
+      try {
+        const response = await fetch('/api/zalo/scrape-groups-now', {method: 'POST', redirect: 'error'});
+        const data = await response.json();
+        if (!response.ok || !Array.isArray(data.groups)) throw new Error('Phản hồi không hợp lệ');
+        const details = [
+          (data.imported || 0) + ' bài mới · ' + (data.duplicates || 0) + ' trùng · ' +
+          (data.sold_out || 0) + ' hết phòng · ' + (data.filtered_images || 0) + ' ảnh hệ thống đã loại'
+        ];
+        if (data.message) details.push(data.message);
+        const statuses = {ok: 'Đã quét', disabled: 'Đã tắt', unsupported: 'Chưa hỗ trợ', not_due: 'Chưa đến lịch', login_required: 'Cần đăng nhập', partial: 'Chưa đầy đủ', error: 'Lỗi'};
+        for (const group of data.groups) {
+          details.push(group.name + ' — ' + (statuses[group.status] || group.status) + ' · ' + (group.imported || 0) + ' bài mới · ' + (group.duplicates || 0) + ' trùng · ' + (group.sold_out || 0) + ' hết phòng' + (group.message ? ' · ' + group.message : ''));
+        }
+        if (!data.ok) output.classList.add('text-rose-700');
+        output.textContent = details.join('\n');
+      } catch (error) {
+        output.classList.add('text-rose-700');
+        output.textContent = 'Không nhận được kết quả quét. Hãy kiểm tra kết nối và phiên đăng nhập Zalo.';
+      } finally {
+        output.setAttribute('aria-busy', 'false');
+        scanZaloGroups.disabled = false;
+      }
+    });
+
+    const checkMessenger = document.getElementById('check-messenger');
+    checkMessenger.addEventListener('click', async () => {
+      const output = document.getElementById('messenger-result');
+      checkMessenger.disabled = true;
+      output.textContent = 'Đang kiểm tra danh sách Messenger…';
+      try {
+        const response = await fetch('/api/facebook/poll-now', {method: 'POST', redirect: 'error'});
+        const data = await response.json();
+        if (!response.ok || !data.dry_run || !Array.isArray(data.trace)) throw new Error('Phản hồi không hợp lệ');
+        output.textContent = data.trace.join('\n');
+      } catch (error) {
+        output.textContent = 'Không nhận được kết quả quét. Hãy kiểm tra kết nối với bot.';
+      } finally {
+        checkMessenger.disabled = false;
+      }
+    });
+
+    const roomImages = document.getElementById('room-images');
+    const preview = document.getElementById('room-preview');
+    const groupLink = roomImages.form.elements.target_group_url;
+    const allMatched = roomImages.form.querySelector('input[type="checkbox"][name="queue_all_matched"]');
+    function updateGroupLimit() {
+      roomImages.form.elements.queue_group_count.disabled = Boolean(groupLink.value.trim()) || allMatched.checked;
+    }
+    groupLink.addEventListener('input', updateGroupLimit);
+    allMatched.addEventListener('change', updateGroupLimit);
+    updateGroupLimit();
+    roomImages.addEventListener('change', () => {
+      for (const img of preview.children) URL.revokeObjectURL(img.src);
+      preview.replaceChildren();
+      roomImages.setCustomValidity('');
+      for (const file of roomImages.files) {
+        if (!/\.(jpe?g|png|webp)$/i.test(file.name)) {
+          roomImages.setCustomValidity('Vui lòng chọn ảnh JPG, PNG hoặc WebP.');
+          roomImages.reportValidity();
+          break;
+        }
+        const img = new Image();
+        img.className = 'h-16 w-20 shrink-0 rounded border border-stone-200 object-cover';
+        img.alt = file.name;
+        img.src = URL.createObjectURL(file);
+        preview.appendChild(img);
+      }
+    });
+
+    for (const button of document.querySelectorAll('[data-dry-run]')) {
+      button.addEventListener('click', async () => {
+        const output = document.getElementById(button.getAttribute('aria-controls'));
+        const actions = document.querySelectorAll('#posts [data-dry-run], #posts form[action$="/publish-now"] button');
+        const active = Array.from(actions).filter(el => !el.disabled);
+        active.forEach(el => el.disabled = true);
+        output.classList.remove('text-rose-700', 'text-emerald-800');
+        output.textContent = 'Đang kiểm tra trình soạn Facebook…';
+        try {
+          const response = await fetch(button.dataset.dryRun, {method: 'POST', redirect: 'error'});
+          const result = await response.json();
+          if (!result.dry_run || result.clicked_submit !== false) throw new Error('Phản hồi không hợp lệ.');
+          const details = [result.message];
+          if (result.dialog_open) details.push('Đã mở trình soạn');
+          if (result.caption_filled) details.push('Nội dung khớp');
+          if (result.image_count) details.push('Đã tải ' + result.uploaded_count + '/' + result.image_count + ' ảnh');
+          else if (result.composer_photo_input) details.push('Có ô tải ảnh');
+          output.classList.add(result.ok ? 'text-emerald-800' : 'text-rose-700');
+          output.textContent = details.join(' · ');
+        } catch (error) {
+          output.classList.add('text-rose-700');
+          output.textContent = 'Không nhận được kết quả thử. Kiểm tra kết nối với bot.';
+        } finally {
+          active.forEach(el => el.disabled = false);
+        }
+      });
+    }
+
+    function copyCaption(id, btn) {
+      const el = document.getElementById('caption-' + id);
+      if (!el) return;
+      navigator.clipboard.writeText(el.value).then(() => {
+        const old = btn.textContent;
+        btn.textContent = 'Đã copy!';
+        setTimeout(() => { btn.textContent = old; }, 1500);
+      });
+    }
+    const syncButtons = document.querySelectorAll('[data-sync-fb-groups]');
+    const syncStatuses = document.querySelectorAll('[data-sync-fb-status]');
+    const targetGroupsInput = document.getElementById('target-fb-groups-input');
+    for (const btn of syncButtons) {
+      btn.addEventListener('click', async () => {
+        for (const b of syncButtons) b.disabled = true;
+        for (const s of syncStatuses) s.textContent = 'Đang lưu danh sách và quét tên nhóm trên Chrome…';
+        try {
+          const payload = targetGroupsInput ? { target_fb_groups: targetGroupsInput.value } : {};
+          const res = await fetch('/api/facebook/sync-group-names', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json();
+          const text = data.message || (data.ok ? 'Hoàn tất!' : 'Có lỗi xảy ra.');
+          for (const s of syncStatuses) s.textContent = text;
+          if (data.ok) setTimeout(() => window.location.reload(), 900);
+        } catch (err) {
+          for (const s of syncStatuses) s.textContent = 'Lỗi kết nối: ' + err;
+        } finally {
+          for (const b of syncButtons) b.disabled = false;
+        }
+      });
+    }
+    for (const btn of document.querySelectorAll('[data-lead-action]')) {
+      btn.addEventListener('click', async () => {
+        const confirmMsg = btn.dataset.leadConfirm;
+        if (confirmMsg && !confirm(confirmMsg)) return;
+        const out = document.getElementById(btn.dataset.leadTarget);
+        btn.disabled = true;
+        if (out) {
+          out.classList.remove('text-rose-700', 'text-emerald-800');
+          out.textContent = 'Đang tìm đúng căn trên quanly.nhatrovn.vn…';
+        }
+        try {
+          const res = await fetch(btn.dataset.leadAction, { method: 'POST' });
+          const data = await res.json();
+          if (out) {
+            out.classList.add(data.ok ? 'text-emerald-800' : 'text-rose-700');
+            const parts = [data.message || (data.ok ? 'Thành công' : 'Thất bại')];
+            if (data.matched_room_title) parts.push('Căn: ' + data.matched_room_title);
+            if (data.filled_fields && data.filled_fields.length) parts.push('Điền ' + data.filled_fields.length + ' trường');
+            out.textContent = parts.join(' · ');
+          }
+          if (data.ok && data.clicked_submit) setTimeout(() => window.location.reload(), 1000);
+        } catch (err) {
+          if (out) {
+            out.classList.add('text-rose-700');
+            out.textContent = 'Lỗi kết nối: ' + err;
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+  </script>
+</body>
+</html>
