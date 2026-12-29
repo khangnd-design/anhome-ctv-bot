@@ -147,6 +147,25 @@ class Conversation(Base):
     leads: Mapped[list[Lead]] = relationship(back_populates="conversation")
 
 
+class MessengerThreadScan(Base):
+    """Durable retries and decisions for one Messenger thread/preview pair."""
+
+    __tablename__ = "messenger_thread_scans"
+
+    thread_id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    preview_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    thread_url: Mapped[str] = mapped_column(String(500))
+    customer_name: Mapped[str] = mapped_column(String(160))
+    preview: Mapped[str] = mapped_column(Text, default="")
+    is_request: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_spam: Mapped[bool] = mapped_column(Boolean, default=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(32), default="pending_unreplied", index=True)
+    accepted_batch_json: Mapped[str] = mapped_column(Text, default="")
+    reply_fingerprint: Mapped[str] = mapped_column(String(64), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
 class Message(Base):
     __tablename__ = "messages"
 

@@ -792,13 +792,13 @@ async def test_messenger_scans_known_and_spam_requests_with_relationship_gates(s
     llm = AsyncMock(spec=LLMService)
     llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ"])
     async with sessions() as db:
-        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 3
-        assert set(await db.scalars(select(Conversation.external_user_id))) == {"70", "71", "72"}
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 4
+        assert set(await db.scalars(select(Conversation.external_user_id))) == {"70", "71", "72", "78"}
     assert [event for event in inbox.events if event.startswith("send")] == [
-        "send 70 Dạ", "send 71 Dạ", "send 72 Dạ"
+        "send 70 Dạ", "send 71 Dạ", "send 72 Dạ", "send 78 Dạ"
     ]
     assert ARCHIVED not in inbox.visits
-    assert not {"open 77", "open 78", "open 79", "ACCEPT FORBIDDEN", "DELETE FORBIDDEN"}.intersection(inbox.events)
+    assert not {"open 77", "open 79", "ACCEPT FORBIDDEN", "DELETE FORBIDDEN"}.intersection(inbox.events)
     if spam_mode in {"url", "hidden_tab"}:
         assert FILTERED in inbox.visits
     else:
@@ -1070,3 +1070,364 @@ async def test_messenger_rechecks_draft_before_accept(inbox, sessions, monkeypat
         ) == 0
     assert "accept request" not in inbox.events
     llm.consult_customer.assert_not_awaited()
+
+
+def preview_thread(key, message="phòng trọ còn không?", *, status=STRANGER, preview=None, unread=False):
+    marker = '<span data-unread="true"></span>' if unread else '<span data-unread="false" aria-label="Đã đọc"></span>'
+    return thread(key, bubble(message, mid=f"msg-{key}"), status, marker).replace(
+        '<span>tin nhắn</span>', f'<span data-testid="message-preview">{preview or message}</span>',
+    )
+
+
+@pytest.fixture
+def recovery_inbox(inbox):
+    # The unread tab really hides read rows. Opening a row marks it read.
+    original = inbox.get_page
+    read_ids = set()
+
+    async def get_page(platform, target_url=None, headless=None, channel=None):
+        root = CHATS if target_url and target_url not in {CHATS, REQUESTS, FILTERED} and target_url not in inbox.folders else target_url
+        page = await original(platform, root, headless, channel)
+        if root == CHATS:
+            await page.locator('nav').evaluate("""(nav, readIds) => {
+                for (const id of readIds) {
+                    nav.querySelector('a[href$="/'+id+'/"]')?.querySelector('[data-unread]')?.setAttribute('data-unread', 'false');
+                }
+                const tabs = document.createElement('div');
+                tabs.innerHTML = '<button role="tab">Chưa đọc</button><button role="tab">Tất cả</button>';
+                nav.prepend(tabs);
+                const rows = () => [...nav.querySelectorAll('div[role=row]')];
+                tabs.children[0].onclick = () => {
+                    rows().forEach(row => row.hidden = row.querySelector('[data-unread]')?.dataset.unread !== 'true');
+                };
+                tabs.children[1].onclick = () => { rows().forEach(row => row.hidden = false); };
+                nav.addEventListener('click', event => {
+                    const a = event.target.closest('a[href*="/messages/t/"]');
+                    if (!a) return;
+                    const id = a.pathname.split('/').filter(Boolean).at(-1);
+                    console.log('read '+id);
+                    a.querySelector('[data-unread]')?.setAttribute('data-unread', 'false');
+                });
+            }""", list(read_ids))
+        if target_url not in {CHATS, REQUESTS, FILTERED}:
+            await page.locator(f'nav a[href="{target_url}"]').click()
+        return page
+
+    inbox.page.on('console', lambda msg: read_ids.add(msg.text[5:]) if msg.text.startswith('read ') else None)
+    inbox.get_page = get_page
+    return inbox
+
+
+@pytest.mark.parametrize("folder", [REQUESTS, FILTERED])
+@pytest.mark.parametrize("marker", ['data-unread="false"', 'aria-label="Đã đọc"'])
+async def test_read_requests_are_recovered_but_outgoing_previews_are_skipped(inbox, sessions, folder, marker):
+    inbox.folders[folder] = preview_thread(201).replace('data-unread="false" aria-label="Đã đọc"', marker)
+    inbox.folders[folder] += preview_thread(202, preview="Bạn: Dạ đã tư vấn")
+    inbox.folders[folder] += preview_thread(203, preview="You: Already replied")
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ"])
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+    assert 'send 201 Dạ' in inbox.events
+    assert 'open 202' not in inbox.events and 'open 203' not in inbox.events
+
+
+async def test_read_all_tab_customer_is_recovered_once(recovery_inbox, sessions):
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(210)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ"])
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+    # A new worker and DB session simulate a server restart with unchanged preview.
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    assert inbox.events.count('open 210') == 1 and inbox.events.count('send 210 Dạ') == 1
+    assert ARCHIVED not in inbox.visits
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'network'])
+async def test_opened_unread_customer_retries_after_ai_failure_and_worker_restart(recovery_inbox, sessions, failure):
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(211, unread=True)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = [
+        PlaywrightTimeout('Muse unavailable') if failure == 'timeout' else OSError('Network unavailable'),
+        ConsultationResult(reply_messages=["Dạ"]),
+    ]
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    # Push the read customer below the eight-row All recovery boundary.
+    inbox.folders[CHATS] = ''.join(preview_thread(300 + i, preview="Bạn: xong") for i in range(9)) + inbox.folders[CHATS]
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+    assert llm.consult_customer.await_count == 2
+    assert inbox.events.count('send 211 Dạ') == 1
+
+
+async def test_all_recovery_caches_rejections_until_preview_changes(recovery_inbox, sessions):
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = (
+        preview_thread(220, status='Friends on Facebook')
+        + preview_thread(221, status=STRANGER + '<br>4 thành viên')
+        + preview_thread(222, message='ăn cơm chưa bro')
+        + preview_thread(223, preview='You: Already replied')
+    )
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ"])
+    for _ in range(2):
+        async with sessions() as db:
+            assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    assert inbox.events.count('open 220') == inbox.events.count('open 221') == inbox.events.count('open 222') == 1
+    assert 'open 223' not in inbox.events
+    llm.consult_customer.assert_not_awaited()
+    inbox.folders[CHATS] = inbox.folders[CHATS].replace('ăn cơm chưa bro', 'phòng trọ còn không?')
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+    assert inbox.events.count('open 220') == inbox.events.count('open 221') == 1
+
+
+@pytest.mark.parametrize('folder,limit', [(REQUESTS, 15), (FILTERED, 15), (CHATS, 8)])
+async def test_read_recovery_respects_per_tab_limits(recovery_inbox, sessions, folder, limit):
+    inbox = recovery_inbox
+    inbox.folders[folder] = ''.join(preview_thread(400 + i, status='Friends on Facebook') for i in range(18))
+    llm = AsyncMock(spec=LLMService)
+    trace = []
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm, trace) == 0
+    assert len([event for event in inbox.events if event.startswith('open ')]) == limit, (inbox.events, trace)
+    llm.consult_customer.assert_not_awaited()
+
+
+async def test_pending_retry_stops_after_three_attempts_for_same_preview(recovery_inbox, sessions):
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(230, unread=True)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = OSError('Muse unavailable')
+    for _ in range(5):
+        async with sessions() as db:
+            assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    assert llm.consult_customer.await_count == 3
+    assert inbox.events.count('open 230') == 3
+
+
+async def test_recovery_dry_run_never_opens_read_or_pending_threads(recovery_inbox, sessions):
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(231, unread=True)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = OSError('Muse unavailable')
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    before = list(inbox.events)
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm, dry_run=True) == 0
+    assert inbox.events == before
+    assert llm.consult_customer.await_count == 1
+
+
+async def test_recovery_retries_when_nonfriend_badge_initially_missing(recovery_inbox, sessions):
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(240, status='')
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ"])
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    inbox.folders[CHATS] = preview_thread(240)
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+    assert llm.consult_customer.await_count == 1
+
+
+async def test_empty_ai_response_keeps_read_thread_pending(recovery_inbox, sessions):
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(241, unread=True)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = [ConsultationResult(reply_messages=[]), ConsultationResult(reply_messages=['Dạ'])]
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+        assert not await db.scalar(select(Message))
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+
+
+async def test_pending_reply_retries_failure_before_typing_without_duplicate_user_rows(recovery_inbox, sessions, monkeypatch):
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(250, unread=True)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Dạ'])
+    from app.workers.facebook_worker import human_type
+    calls = 0
+
+    async def type_reply(locator, text):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError('Browser temporarily unavailable before typing')
+        await human_type(locator, text)
+
+    monkeypatch.setattr('app.workers.facebook_worker.human_type', type_reply)
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+        assert len(list(await db.scalars(select(Message).where(Message.role == 'user')))) == 1
+        assert len(list(await db.scalars(select(Message).where(Message.role == 'assistant')))) == 1
+
+
+async def test_pending_reply_never_retries_an_uncertain_send(recovery_inbox, sessions, monkeypatch):
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import Locator
+
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(251, unread=True)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Dạ'])
+    original_press = Locator.press
+
+    async def uncertain_press(locator, key, **kwargs):
+        await original_press(locator, key, **kwargs)
+        if key == 'Enter':
+            raise PlaywrightError('Connection dropped after send')
+
+    monkeypatch.setattr(Locator, 'press', uncertain_press)
+    for _ in range(2):
+        async with sessions() as db:
+            assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    assert inbox.events.count('send 251 Dạ') == 1
+    assert inbox.events.count('open 251') == 1
+    assert llm.consult_customer.await_count == 1
+
+
+@pytest.mark.parametrize('gate', ['existing_customer', 'disabled_trigger'])
+async def test_read_recovery_requires_rental_intent_even_for_old_customers(recovery_inbox, sessions, gate):
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(252, message='ăn cơm chưa bro')
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Dạ'])
+    async with sessions() as db:
+        if gate == 'existing_customer':
+            db.add(Conversation(channel='fb_messenger', external_user_id='252'))
+        else:
+            (await db.get(BotSettings, 1)).rental_trigger_enabled = False
+        await db.commit()
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    llm.consult_customer.assert_not_awaited()
+
+
+async def test_pending_retry_opens_stored_thread_when_absent_from_sidebar(recovery_inbox, sessions):
+    inbox = recovery_inbox
+    html = preview_thread(260, unread=True)
+    inbox.folders[CHATS] = html
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = [OSError('Muse unavailable'), ConsultationResult(reply_messages=['Dạ'])]
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    inbox.folders[CHATS] = preview_thread(261, preview='Bạn: xong')
+    inbox.folders[CHATS + '260/'] = html.replace('href="/messages/t/260/"', f'href="{CHATS}260/"')
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+    assert CHATS + '260/' in inbox.visits
+    assert inbox.events.count('send 260 Dạ') == 1
+
+
+async def test_pending_request_keeps_verified_identity_after_accept_and_restart(inbox, sessions):
+    locked = locked_request_thread()
+    inbox.folders[REQUESTS] = locked
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = [OSError('Muse unavailable'), ConsultationResult(reply_messages=['Dạ'])]
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    # Accept disappears after the successful first click. The batch and name are unchanged.
+    inbox.folders[REQUESTS] = thread(101, bubble('anh xin thông tin phòng trọ', mid='locked-msg'), '')
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+    assert inbox.events.count('accept request') == 1
+    assert inbox.events.count('send 101 Dạ') == 1
+
+
+async def test_pending_queue_cannot_navigate_to_archives_or_external_urls(recovery_inbox, sessions):
+    from app.db.models import MessengerThreadScan
+
+    inbox = recovery_inbox
+    inbox.folders[CHATS] = preview_thread(270, preview='Bạn: xong')
+    async with sessions() as db:
+        for key, url in [('271', ARCHIVED + '271/'), ('272', 'https://external.invalid/messages/t/272/')]:
+            db.add(MessengerThreadScan(
+                thread_id=key, preview_hash='hash', thread_url=url,
+                customer_name=f'Khách {key}', preview='phòng trọ',
+            ))
+        await db.commit()
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, AsyncMock(spec=LLMService)) == 0
+    assert all('/archived/' not in url and 'external.invalid' not in url for url in inbox.visits)
+    assert not any(event.startswith('open ') for event in inbox.events)
+
+
+async def test_existing_database_gains_retry_table_without_changing_settings(sessions):
+    from app.db.models import MessengerThreadScan
+
+    async with sessions() as db:
+        cfg = await db.get(BotSettings, 1)
+        cfg.ctv_name = 'Giữ nguyên'
+        await db.commit()
+        engine = db.bind
+    async with engine.begin() as conn:
+        await conn.execute(text('DROP TABLE messenger_thread_scans'))
+    await init_db(engine)
+    await init_db(engine)
+    async with sessions() as db:
+        assert (await db.get(BotSettings, 1)).ctv_name == 'Giữ nguyên'
+        assert not await db.scalar(select(MessengerThreadScan))
+
+
+async def test_pending_retry_still_runs_when_sidebar_has_no_thread_links(recovery_inbox, sessions):
+    inbox = recovery_inbox
+    html = preview_thread(280, unread=True)
+    inbox.folders[CHATS] = html
+    original = inbox.get_page
+
+    async def get_page(*args, **kwargs):
+        page = await original(*args, **kwargs)
+        await page.locator('nav > a[href="/messages/requests/t/"]').evaluate_all('links => links.forEach(a => a.remove())')
+        return page
+
+    inbox.get_page = get_page
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = [OSError('Muse unavailable'), ConsultationResult(reply_messages=['Dạ'])]
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    inbox.folders[CHATS] = ''
+    inbox.folders[CHATS + '280/'] = html.replace('href="/messages/t/280/"', f'href="{CHATS}280/"')
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+
+
+@pytest.mark.parametrize('change', ['', 'friend', 'batch'])
+async def test_accepted_pending_request_moving_into_chats_keeps_exact_batch_guard(recovery_inbox, sessions, change):
+    inbox = recovery_inbox
+    inbox.folders[REQUESTS] = locked_request_thread()
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = [OSError('Muse unavailable'), ConsultationResult(reply_messages=['Dạ'])]
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
+    inbox.folders[REQUESTS] = ''
+    status = 'Friends on Facebook' if change == 'friend' else ''
+    mid = 'changed-message' if change == 'batch' else 'locked-msg'
+    inbox.folders[CHATS] = thread(101, bubble('anh xin thông tin phòng trọ', mid=mid), status,
+                                unread='<span data-unread="false"></span>')
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == int(not change)
+    assert llm.consult_customer.await_count == (1 if change else 2)
+    assert inbox.events.count('accept request') == 1
+
+
+@pytest.mark.parametrize('target', [ARCHIVED, CHATS + '999/', 'https://external.invalid/'])
+async def test_all_tab_never_navigates_to_archives_threads_or_external_urls(inbox, sessions, target):
+    inbox.folders[CHATS] = (
+        f'<a role="tab" href="{target}" onclick="console.log(\'BAD ALL TAB\')">Tất cả</a>'
+        + preview_thread(290)
+    )
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, AsyncMock(spec=LLMService), dry_run=True) == 0
+    assert 'BAD ALL TAB' not in inbox.events

@@ -19,7 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db.models import BotSettings, Conversation, Lead, Message, PlatformStatus, PostQueue, Room
+from app.db.models import BotSettings, Conversation, Lead, Message, MessengerThreadScan, PlatformStatus, PostQueue, Room
 from app.services.caption_processor import create_unique_image_variant, replace_contact_info
 from app.services.group_router import (
     classify_fb_group,
@@ -579,7 +579,7 @@ class FacebookWorker:
     async def poll_messenger_inbox(
         self, session: AsyncSession, llm: LLMService, trace: list[str] | None = None, *, dry_run: bool = False
     ) -> int:
-        """Scan unread links only. The diagnostic endpoint never opens an individual thread."""
+        """Scan unread and bounded recent/retry lists. Diagnostics never open a thread."""
 
         def log(message: str) -> None:
             logger.info("[Messenger] %s", message)
@@ -596,6 +596,7 @@ class FacebookWorker:
             requests_url = s["requests_url"]
             folders = [
                 ("Chưa đọc", s["url"], False, False),
+                ("Tất cả", s["url"], False, False),
                 (
                     "Tin nhắn đang chờ · Có thể bạn biết",
                     requests_url,
@@ -612,16 +613,46 @@ class FacebookWorker:
             seen = set()
             page = None
             requests_in_page = None
+            retries = list(await session.scalars(
+                select(MessengerThreadScan).where(
+                    MessengerThreadScan.status == "pending_unreplied", MessengerThreadScan.attempts < 3,
+                ).order_by(MessengerThreadScan.updated_at).limit(15)
+            ))
             try:
                 for folder, url, is_request, is_spam in folders:
+                    is_all = folder == "Tất cả"
+                    folder_retries = [
+                        retry for retry in retries
+                        if retry.is_request == is_request and retry.is_spam == is_spam
+                    ] if is_all or is_request else []
                     await self._messenger_guard(session, cfg, page, s)
+                    all_visible = False
+                    if is_all:
+                        if page is None:
+                            raise _StopMessenger("Chưa mở được danh sách Messenger.")
+                        all_tab = page.locator(s["all_tab"]).filter(visible=True).first
+                        all_visible = await all_tab.is_visible()
+                        if all_visible:
+                            href = await all_tab.get_attribute("href")
+                            if href is not None:
+                                target = urljoin(page.url, href)
+                                if not MESSENGER_URL.fullmatch(target) or not re.fullmatch(
+                                    r"/messages/(?:e2ee/)?t/?", urlsplit(target).path,
+                                ):
+                                    log("Tất cả · Đích tab không hợp lệ. Đã bỏ qua.")
+                                    all_visible = False
+                        if all_visible:
+                            await all_tab.click(timeout=3000)
+                            await self._messenger_guard(session, cfg, page, s)
+                        elif not folder_retries:
+                            continue
                     if is_request and requests_in_page is not False:
                         opened = await self._open_messenger_requests_menu(session, cfg, page, s, log)
                         if opened is False or (opened is None and requests_in_page is True):
                             log(f"{folder} · Không khôi phục được menu Requests. Đã dừng thư mục.")
                             break
                         requests_in_page = opened is True
-                    if not is_request or not requests_in_page:
+                    if not is_all and (not is_request or not requests_in_page):
                         page = await self.manager.get_page(
                             "facebook",
                             requests_url if is_spam else url,
@@ -663,7 +694,7 @@ class FacebookWorker:
                             log(f"{folder} · Không xác nhận được mục con sau chuyển hướng.")
                             continue
                     unread_tab_active = is_request
-                    if not is_request:
+                    if not is_request and not is_all:
                         unread_tab_sel = s.get(
                             "unread_tab",
                             "nav [role='tab']:text-is('Chưa đọc'), nav [role='tab']:text-is('Unread'), "
@@ -715,21 +746,44 @@ class FacebookWorker:
                             )
                     links = page.locator(s["thread_link"])
                     try:
-                        await links.first.wait_for(state="attached", timeout=4000)
+                        if not folder_retries:
+                            await links.first.wait_for(state="attached", timeout=4000)
                     except PlaywrightTimeout:
                         await self._messenger_guard(session, cfg, page, s)
                         log(f"{folder} · Không có hội thoại chưa đọc.")
                         continue
                     await self._messenger_guard(session, cfg, page, s)
-                    pending = await links.evaluate_all(
-                        SCAN_THREADS, {"s": s, "open": None, "unreadTabActive": unread_tab_active}
+                    scan_args = {
+                        "s": s, "unreadTabActive": unread_tab_active, "isRequest": is_request,
+                        "allowRead": is_all, "limit": 15 if is_request else 8 if is_all else 0,
+                    }
+                    pending = [] if is_all and not all_visible else await links.evaluate_all(
+                        SCAN_THREADS, {**scan_args, "open": None}
                     )
-                    log(f"{folder} · {len(pending)} hội thoại chưa đọc.")
+                    log(f"{folder} · {len(pending)} hội thoại cần kiểm tra.")
                     if dry_run:
                         continue
+                    if is_all or is_request:
+                        pending.extend({
+                            "href": retry.thread_url, "name": retry.customer_name, "preview": retry.preview,
+                            "retry": True,
+                        } for retry in folder_retries)
+                    opened_count = 0
                     for entry in pending:
+                        if is_request and opened_count >= 15:
+                            break
                         key = _thread_id(entry["href"])
-                        if not key or key in seen:
+                        if not key or key in seen or urlsplit(entry["href"]).path.startswith("/messages/archived/"):
+                            continue
+                        preview_hash = hashlib.sha256(entry["preview"].encode()).hexdigest()
+                        scan_state = await session.get(MessengerThreadScan, (key, preview_hash))
+                        if scan_state and scan_state.status == "done" and entry.get("unread") and not is_all:
+                            # An explicit new unread marker may have the same preview as an old
+                            # message. Recheck native IDs and fingerprints before replying.
+                            scan_state.status = "pending_unreplied"
+                            scan_state.attempts = 0
+                            scan_state.reply_fingerprint = ""
+                        if scan_state and (scan_state.status != "pending_unreplied" or scan_state.attempts >= 3):
                             continue
                         seen.add(key)
                         await self._messenger_guard(session, cfg, page, s)
@@ -742,11 +796,34 @@ class FacebookWorker:
                                 break
                             await self._messenger_guard(session, cfg, page, s)
                             links = page.locator(s["thread_link"])
-                        if not await links.evaluate_all(
-                            SCAN_THREADS, {"s": s, "open": entry, "unreadTabActive": unread_tab_active}
-                        ):
-                            log("Bỏ qua mục đã đọc hoặc vừa thay đổi.")
-                            continue
+                        if scan_state is None:
+                            scan_state = MessengerThreadScan(
+                                thread_id=key, preview_hash=preview_hash, thread_url=entry["href"],
+                                customer_name=entry["name"], preview=entry["preview"],
+                                is_request=is_request, is_spam=is_spam, attempts=0,
+                            )
+                            session.add(scan_state)
+                        scan_state.attempts += 1
+                        # Commit before opening. Facebook immediately marks the thread read.
+                        await session.commit()
+                        opened = await links.evaluate_all(
+                            SCAN_THREADS, {**scan_args, "open": entry,
+                                           "allowRead": is_all or bool(entry.get("retry")),
+                                           "limit": 0 if entry.get("retry") else scan_args["limit"]},
+                        )
+                        if not opened:
+                            present = await links.evaluate_all(
+                                "(links, href) => links.some(a => a.href === href && a.getClientRects().length)",
+                                entry["href"],
+                            )
+                            if not entry.get("retry") or present:
+                                log("Bỏ qua danh sách vừa thay đổi.")
+                                continue
+                            # Only stored, validated Messenger URLs may bypass the list on retry.
+                            page = await self.manager.get_page(
+                                "facebook", entry["href"], channel=cfg.fb_browser_channel or "chrome",
+                            )
+                        opened_count += 1
                         await self._messenger_guard(session, cfg, page, s)
                         try:
                             await page.wait_for_url(
@@ -771,7 +848,10 @@ class FacebookWorker:
                                 is_request,
                                 log,
                                 dry_run=dry_run,
+                                scan_state=scan_state,
+                                recovery=is_all or (is_request and not entry.get("unread")),
                             )
+                            await session.commit()
                         except PlaywrightTimeout:
                             await self._messenger_guard(session, cfg, page, s)
                             log("Bỏ qua hội thoại chưa tải xong hoặc không thể xác nhận người nhận.")
@@ -786,7 +866,8 @@ class FacebookWorker:
         return replied
 
     async def _consult_messenger_thread(
-        self, session, cfg, llm, page, pane, s, key, expected_name, request, log, *, dry_run=False,
+        self, session, cfg, llm, page, pane, s, key, expected_name, request, log, *,
+        dry_run=False, scan_state=None, recovery=False,
     ) -> int:
         if dry_run:
             log("Dry-Run không chấp nhận yêu cầu hoặc gửi tin nhắn.")
@@ -795,8 +876,22 @@ class FacebookWorker:
             log("Bỏ qua vì chưa xác nhận được hội thoại.")
             return 0
         args = {"s": s, "request": request, "tag": False, "key": key}
+        accepted_batch = json.loads(scan_state.accepted_batch_json) if scan_state and scan_state.accepted_batch_json else None
+        if accepted_batch and scan_state and scan_state.is_request:
+            # Accepted requests can move into Chats before a retry. Reuse evidence
+            # only for the same thread and exact batch, still rejecting friends/groups.
+            args["request"] = True
+            args["acceptedRequest"] = True
         batch = await pane.evaluate(READ_THREAD, {**args, "tag": True})
+        if accepted_batch and batch != accepted_batch:
+            args.pop("acceptedRequest", None)
+            batch = await pane.evaluate(READ_THREAD, {**args, "tag": True})
         if "reason" in batch:
+            if scan_state and batch["reason"] in {
+                "nhóm chat", "bạn bè",
+                "tin cuối do mình gửi hoặc không rõ người gửi",
+            }:
+                scan_state.status = "ignored"
             log(f"Bỏ qua · {batch['reason']}.")
             return 0
         if not expected_name or batch["name"].casefold() != expected_name.casefold():
@@ -810,6 +905,8 @@ class FacebookWorker:
             )
         ).one_or_none()
         if conv and conv.bot_paused:
+            if scan_state:
+                scan_state.status = "ignored"
             log("Hội thoại do người thật tiếp quản.")
             return 0
         latest = batch["text"]
@@ -817,10 +914,12 @@ class FacebookWorker:
             latest,
             has_incoming_image=bool(batch["images"]),
             is_non_friend=True,
-            is_existing_customer=conv is not None,
+            is_existing_customer=conv is not None and not recovery,
             custom_keywords=split_trigger_keywords(cfg.rental_trigger_keywords),
-            trigger_enabled=cfg.rental_trigger_enabled,
+            trigger_enabled=cfg.rental_trigger_enabled or recovery,
         ):
+            if scan_state:
+                scan_state.status = "ignored"
             log("Bỏ qua tin ngoài chủ đề thuê trọ.")
             return 0
 
@@ -841,6 +940,7 @@ class FacebookWorker:
             latest = latest or "[Khách gửi ảnh căn phòng / ảnh chụp màn hình bài đăng]"
         fingerprint = digest.hexdigest()
         recent = []
+        received = None
         if conv:
             recent = (
                 await session.scalars(
@@ -851,12 +951,19 @@ class FacebookWorker:
                 )
             ).all()
             previous = next((msg for msg in recent if msg.role == "user"), None)
-            if any(msg.source_fingerprint == fingerprint for msg in recent) or (
+            handled = await session.scalar(select(Message).where(
+                Message.conversation_id == conv.id, Message.source_fingerprint == fingerprint,
+            ).limit(1))
+            if handled is not None and scan_state and scan_state.reply_fingerprint == fingerprint:
+                received = handled
+            if (handled is not None and received is None) or (
                 previous and not previous.source_fingerprint and previous.content == latest
             ):
                 for file in paths:
                     Path(file).unlink(missing_ok=True)
                 log("Bỏ qua tin đã xử lý.")
+                if scan_state:
+                    scan_state.status = "done"
                 return 0
         # Consent changes the request's state. All customer/topic/deduplication gates
         # must run before touching Messenger's Accept control.
@@ -910,6 +1017,9 @@ class FacebookWorker:
                     return 0
                 await accept.click(timeout=3000)
                 args["acceptedRequest"] = True
+                if scan_state:
+                    scan_state.accepted_batch_json = json.dumps(batch, ensure_ascii=False)
+                    await session.commit()
                 await expect(box).to_be_editable(timeout=5000)
             except (PlaywrightError, AssertionError):
                 log("Không thể Chấp nhận hoặc ô nhập vẫn bị khóa sau khi Chấp nhận. Đã dừng hội thoại.")
@@ -926,7 +1036,7 @@ class FacebookWorker:
             ):
                 log("Hội thoại hoặc ô nhập thay đổi sau khi Chấp nhận. Đã dừng tư vấn.")
                 return 0
-        history = [{"role": msg.role, "content": msg.content} for msg in reversed(recent)]
+        history = [{"role": msg.role, "content": msg.content} for msg in reversed(recent) if msg is not received]
         rooms = await _find_matching_rooms(session, query_text=latest)
         await self._messenger_guard(session, cfg, page, s)
         if _thread_id(page.url) != key or await pane.evaluate(READ_THREAD, args) != batch:
@@ -934,6 +1044,9 @@ class FacebookWorker:
             return 0
         room_context = await get_passive_room_context(session, self.manager, conv, latest, rooms, paths, llm)
         result = await llm.consult_customer(history, rooms, latest, image_paths=paths, room_context=room_context)
+        if not result.reply_messages and not result.needs_human_handoff:
+            log("AI chưa có câu trả lời. Giữ hội thoại để thử lại.")
+            return 0
         await self._messenger_guard(session, cfg, page, s)
         if _thread_id(page.url) != key or await pane.evaluate(READ_THREAD, args) != batch:
             log("Hội thoại thay đổi trong lúc chờ AI. Đã dừng trả lời.")
@@ -950,9 +1063,10 @@ class FacebookWorker:
             session.add(conv)
             await session.flush()
         conv.last_message_at = datetime.now()
-        session.add(
-            Message(conversation_id=conv.id, role="user", content=latest, source_fingerprint=fingerprint)
-        )
+        if received is None:
+            session.add(
+                Message(conversation_id=conv.id, role="user", content=latest, source_fingerprint=fingerprint)
+            )
         if result.extracted_phone:
             await _upsert_lead_from_consultation(
                 session, cfg, conv, result, matched_room=(rooms[0] if rooms else None)
@@ -970,7 +1084,12 @@ class FacebookWorker:
             conv.bot_paused = True
             conv.handoff_reason = result.handoff_reason or "AI yêu cầu người thật tiếp quản"
             log("Đã chuyển hội thoại cho người thật.")
-        # Persist the received batch first so an uncertain send cannot be retried automatically.
+        # Persist the received batch while retries are still safe. The intent to send
+        # is committed immediately before Enter so an uncertain send is never repeated.
+        if scan_state:
+            scan_state.reply_fingerprint = fingerprint
+            if result.needs_human_handoff:
+                scan_state.status = "ignored"
         await session.commit()
         replies = result.reply_messages[:1] if result.needs_human_handoff else result.reply_messages
         sent = 0
@@ -996,7 +1115,13 @@ class FacebookWorker:
             ):
                 log("Đã dừng trước khi gửi vì hội thoại hoặc nội dung thay đổi.")
                 break
+            if scan_state:
+                scan_state.status = "send_uncertain"
+                scan_state.reply_fingerprint = ""
+                await session.commit()
             await box.press("Enter")
+            if scan_state:
+                scan_state.status = "done"
             session.add(Message(conversation_id=conv.id, role="assistant", content=reply))
             await session.commit()
             sent += 1

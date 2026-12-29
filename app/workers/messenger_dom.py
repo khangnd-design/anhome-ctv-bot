@@ -1,9 +1,10 @@
 """Read only Messenger's conversation list and the selected thread, never the full page text."""
 
-# Re-resolve each link and its unread state at click time. The list reorders after a read.
+# Re-resolve each link and preview at click time. The list reorders after a read.
 SCAN_THREADS = r"""
-(links, {s, open, unreadTabActive = false}) => {
+(links, {s, open, unreadTabActive = false, isRequest = false, allowRead = false, limit = 0}) => {
     const found = [];
+    let inspected = 0;
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
     for (const a of links) {
         if (!visible(a) || (a.closest(s.message_list) && !a.closest('nav,[role=navigation]'))) continue;
@@ -12,7 +13,8 @@ SCAN_THREADS = r"""
         if (url.origin !== location.origin || !/^\/messages\/(?:(?:requests|filtered)\/)?(?:e2ee\/)?t\/[\w.-]+\/?$/.test(url.pathname)) continue;
         const row = a.closest(s.thread_row) || a.closest('[role=gridcell]') || a;
         if (row.querySelectorAll('a[href*="/messages/"]').length > 1) continue;
-        if (row.matches(s.read) || row.querySelector(s.read)) continue;
+        if (limit && inspected++ >= limit) break;
+        if (!isRequest && !allowRead && (row.matches(s.read) || row.querySelector(s.read))) continue;
         const markers = [row, ...row.querySelectorAll(s.unread)];
         const marked = markers.some(el => {
             if (!el.matches(s.unread) || !visible(el) || el.closest('button,[role=button],[role=menuitem]')) return false;
@@ -22,6 +24,17 @@ SCAN_THREADS = r"""
         });
         // A bold contact name or the “Mark as unread” action is not an unread badge.
         const preview = row.querySelector(s.preview);
+        const title = a.querySelector('strong, [dir=auto]') || a;
+        const name = title.innerText.trim().split('\n')[0].trim();
+        let previewText = preview?.innerText || '';
+        if (!previewText) {
+            const clone = a.cloneNode(true);
+            if (title !== a) clone.querySelector('strong, [dir=auto]')?.remove();
+            clone.querySelectorAll(s.unread + ',' + s.read + ',time,button,[role=button]').forEach(el => el.remove());
+            previewText = clone.textContent || '';
+        }
+        previewText = previewText.replace(/\s+/g, ' ').trim();
+        if (/^(?:bạn|you)\s*:/iu.test(previewText)) continue;
         const bold = preview && visible(preview) && Number(getComputedStyle(preview).fontWeight) >= 700;
         const dot = !marked && !bold && Array.from(row.querySelectorAll(s.unread_dot)).some(el => {
             if (el.childNodes.length || el.closest('button,[role=button],[role=menuitem]') || !visible(el)) return false;
@@ -31,15 +44,13 @@ SCAN_THREADS = r"""
             return parseFloat(style.borderRadius) >= width / 2 && Number(style.opacity) === 1 &&
                 ['rgb(8, 102, 255)', 'rgb(24, 119, 242)', 'rgb(0, 132, 255)'].includes(style.backgroundColor);
         });
-        if (!unreadTabActive && !marked && !bold && !dot) continue;
-        const title = a.querySelector('strong, [dir=auto]') || a;
-        const name = title.innerText.trim().split('\n')[0].trim();
+        if (!isRequest && !allowRead && !unreadTabActive && !marked && !bold && !dot) continue;
         if (open) {
-            if (a.href !== open.href || name !== open.name) continue;
+            if (a.href !== open.href || name !== open.name || previewText !== open.preview) continue;
             a.click();
             return true;
         }
-        found.push({href: a.href, name});
+        found.push({href: a.href, name, preview: previewText, unread: marked || bold || dot});
     }
     return open ? false : found;
 }
@@ -66,8 +77,9 @@ READ_THREAD = r"""
         new RegExp(s.request_accept, 'iu').test((el.getAttribute('aria-label') || el.innerText).trim()));
     // acceptedRequest is supplied only after this call verified a stranger and the
     // worker clicked Messenger's own Accept control for this exact incoming batch.
-    if (matches(s.friend_indicators) || !(matches(s.non_friend_indicators) || accept || (request && acceptedRequest)))
-        return {reason: 'bạn bè hoặc chưa xác nhận được trạng thái chưa kết bạn'};
+    if (matches(s.friend_indicators)) return {reason: 'bạn bè'};
+    if (!(matches(s.non_friend_indicators) || accept || (request && acceptedRequest)))
+        return {reason: 'chưa xác nhận được trạng thái chưa kết bạn'};
     const lists = all(pane, s.message_list).filter(el => !el.querySelector(s.message_list));
     if (lists.length !== 1) return {reason: 'không xác định được vùng tin nhắn'};
     const list = lists[0], bounds = list.getBoundingClientRect();
