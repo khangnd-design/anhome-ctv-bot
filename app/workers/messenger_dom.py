@@ -59,27 +59,32 @@ SCAN_THREADS = r"""
 # Relationship evidence must come from Messenger UI outside message rows. Never trust
 # a customer's display name, bubble, quoted message or a contact card as proof.
 READ_THREAD = r"""
-(pane, {s, request, tag, key, acceptedRequest = false, profileVerifiedNonFriend = false}) => {
+(pane, {s, request, tag, key, acceptedRequest = false, verifiedProfileUrl = ''}) => {
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
     const all = (node, selector) => Array.from(node.querySelectorAll(selector)).filter(visible);
-    const uiHeadings = /^(?:tin nhắn|messages?|soạn|compose|thông tin về đoạn chat|chat info|tùy chỉnh đoạn chat|customize chat|file phương tiện và file|media and files|quyền riêng tư và hỗ trợ|privacy and support|được mã hóa đầu cuối|end-to-end encrypted)$/iu;
-    let header = all(pane, s.thread_header_name).find(el => !el.closest(s.message_list));
+    const uiHeadings = /^(?:tin nhắn|messages?|soạn|compose|trang cá nhân|profile|thông tin về đoạn chat|chat info|tùy chỉnh đoạn chat|customize chat|file phương tiện và file|media and files|quyền riêng tư và hỗ trợ|privacy and support|được mã hóa đầu cuối|end-to-end encrypted)$/iu;
+    const outsideMessages = el => !el.closest(s.message_list) &&
+        !el.closest('nav,[role=navigation],blockquote,[contenteditable=true]');
+    const nameOf = el => (el.innerText || '').trim().split('\n')[0].trim()
+        .replace(/^(?:cuộc trò chuyện với|conversation with)\s+/iu, '').trim();
+    const isProfileHref = href => {
+        try {
+            const u = new URL(href, location.origin);
+            if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443') ||
+                !/^(?:(?:www|web|m)\.)?facebook\.com$/i.test(u.hostname)) return false;
+            if (u.pathname === '/profile.php') return /^\d+$/.test(u.searchParams.get('id') || '');
+            return /^\/[\w.-]+\/?$/.test(u.pathname) &&
+                !/^\/(?:messages|help|groups|settings|marketplace|watch|gaming|login|checkpoint|captcha|recover|privacy|policies|notifications|friends|me|home|home\.php|search|pages|events|share|reel|reels|story|stories|photo|photos|l\.php)(?:\/|$)/i.test(u.pathname);
+        } catch { return false; }
+    };
+    const validName = el => outsideMessages(el) && nameOf(el) && !uiHeadings.test(nameOf(el));
+    let header = all(pane, s.thread_header_name).find(validName);
     if (!header) {
-        header = all(pane, 'a[role="link"][href]').find(el => {
-            if (el.closest(s.message_list)) return false;
-            const href = el.getAttribute('href') || '';
-            const txt = (el.innerText || '').trim().split('\n')[0].trim();
-            return txt && !uiHeadings.test(txt) && !/^\/(?:messages|help|groups|settings)(?:\/|$)/i.test(href);
-        });
+        const fallback = all(pane, s.thread_header_fallback).filter(validName);
+        header = fallback.find(el => el.matches('a[href]') && isProfileHref(el.href)) ||
+            fallback.find(el => el.matches('h3,[role=heading]'));
     }
-    if (!header) {
-        header = all(pane, 'h3').find(el => {
-            if (el.closest(s.message_list)) return false;
-            const txt = (el.innerText || '').trim().split('\n')[0].trim();
-            return txt && !uiHeadings.test(txt) && !/^(?:cuộc trò chuyện với|conversation with)\s+/iu.test(txt);
-        });
-    }
-    const name = header?.innerText.trim().split('\n')[0].trim();
+    const name = header && nameOf(header);
     if (!name) return {reason: 'chưa xác nhận tiêu đề'};
     const panels = all(pane, s.relationship_panel).filter(el =>
         !el.closest(s.message_list) && !el.closest(s.message_row) && !el.querySelector(s.message_list) &&
@@ -94,35 +99,39 @@ READ_THREAD = r"""
     // acceptedRequest is supplied only after this call verified a stranger and the
     // worker clicked Messenger's own Accept control for this exact incoming batch.
     if (matches(s.friend_indicators)) return {reason: 'bạn bè'};
-    const isProfileHref = href => {
-        if (!href) return false;
-        try {
-            const u = new URL(href, location.origin);
-            if (!/^(?:www\.|web\.|m\.)?facebook\.com$/i.test(u.hostname)) return false;
-            return /^\/(?:profile\.php|[\w.-]+\/?)$/i.test(u.pathname) &&
-                !/^\/(?:messages|help|groups|settings|marketplace|watch|gaming|login|checkpoint)(?:\/|$)/i.test(u.pathname);
-        } catch { return false; }
-    };
-    const profileAnchor = Array.from(document.querySelectorAll('a[href]')).find(a => {
-        if (!visible(a) || a.closest(s.message_list) || a.closest('nav,[role=navigation]')) return false;
+    const profileAnchors = all(pane, s.profile_link).filter(a => {
+        if (!outsideMessages(a) || !isProfileHref(a.href)) return false;
         const lbl = (a.getAttribute('aria-label') || '').trim();
-        const txt = (a.innerText || '').trim().split('\n')[0].trim();
-        return isProfileHref(a.href) && (
-            /^(?:trang cá nhân|profile)$/iu.test(lbl) ||
+        const txt = nameOf(a);
+        return (
+            /^(?:trang cá nhân|profile)(?:\s|$)/iu.test(lbl) ||
             /^(?:trang cá nhân|profile)$/iu.test(txt) ||
             txt.toLowerCase() === name.toLowerCase() ||
             a === header
         );
-    }) || (header?.matches('a[href]') && isProfileHref(header.href) ? header : null);
+    });
+    const namedProfile = profileAnchors.find(a => nameOf(a).toLowerCase() === name.toLowerCase());
+    const profileAnchor = namedProfile ||
+        (new Set(profileAnchors.map(a => a.href)).size === 1 ? profileAnchors[0] : null);
     const profileUrl = profileAnchor ? profileAnchor.href : '';
-    const verifiedStranger = matches(s.non_friend_indicators) || accept || (request && acceptedRequest) || profileVerifiedNonFriend;
-    const isE2EE = /\/messages\/e2ee\//i.test(location.pathname) || /được mã hóa đầu cuối|end-to-end encrypted/iu.test(pane.innerText || '');
-    const needsProfileCheck = !verifiedStranger && Boolean(profileUrl) && isE2EE;
+    const verifiedStranger = matches(s.non_friend_indicators) || accept || (request && acceptedRequest) ||
+        (profileUrl && profileUrl === verifiedProfileUrl);
+    const needsProfileCheck = !verifiedStranger && Boolean(profileUrl);
     if (!verifiedStranger && !needsProfileCheck)
         return {reason: 'chưa xác nhận được trạng thái chưa kết bạn'};
 
-    const primaryListSel = "[role='log'], [role='grid'][aria-label*='Tin nhắn' i], [role='grid'][aria-label*='Messages' i]";
-    const primaryLists = all(pane, primaryListSel).filter(el => !el.querySelector(primaryListSel));
+    const primaryLists = all(pane, s.message_list_primary).filter(el => !all(el, s.message_list_primary).length);
+    const topRows = node => {
+        const rows = all(node, s.message_row).filter(el => {
+            const parent = el.parentElement.closest(s.message_row);
+            return !parent || parent === node || !node.contains(parent);
+        });
+        return rows.flatMap(row => {
+            if (!row.matches(s.message_table) || row.hasAttribute('aria-label')) return [row];
+            const children = all(row, s.message_row).filter(el => el.parentElement.closest(s.message_row) === row);
+            return children.length ? children : [row];
+        });
+    };
     let list = null;
     let rows = [];
     let bounds = pane.getBoundingClientRect();
@@ -131,11 +140,11 @@ READ_THREAD = r"""
         bounds = list.getBoundingClientRect();
         const owner = list.closest('[data-thread-id]');
         if (owner && owner.dataset.threadId !== key) return {reason: 'sai mã hội thoại'};
-        rows = all(list, s.message_row).filter(el => !el.parentElement.closest(s.message_row));
+        rows = topRows(list);
     } else if (primaryLists.length === 0) {
-        const tables = all(pane, "[data-scope='messages_table']").filter(el => !el.querySelector("[data-scope='messages_table']"));
+        const tables = all(pane, s.message_table).filter(el => !all(el, s.message_table).length);
         if (tables.length === 1) {
-            const innerRows = all(tables[0], s.message_row).filter(el => !el.parentElement.closest(s.message_row));
+            const innerRows = topRows(tables[0]);
             if (innerRows.length) {
                 list = tables[0];
                 bounds = list.getBoundingClientRect();
@@ -153,6 +162,10 @@ READ_THREAD = r"""
     } else {
         return {reason: 'không xác định được vùng tin nhắn'};
     }
+    if (rows.some(row => {
+        const owner = row.closest('[data-thread-id]');
+        return owner && owner.dataset.threadId !== key;
+    })) return {reason: 'sai mã hội thoại'};
     let texts = [], pictures = [], ids = [];
     for (const row of rows.reverse()) {
         const blocks = all(row,s.message_text).filter(el => !el.querySelector(s.message_text) &&
@@ -162,7 +175,6 @@ READ_THREAD = r"""
         const bubble = blocks[0] || images[0];
         if (!bubble) {
             if (row.matches('[role=separator]') || row.querySelector('time')) continue;
-            if (rows.length > 1 && !row.innerText.trim()) continue;
             break;
         }
         const label = row.getAttribute('aria-label') || row.querySelector('h4')?.innerText || '';
@@ -175,7 +187,9 @@ READ_THREAD = r"""
         }
         texts.unshift(...blocks.map(el => el.innerText.trim()));
         pictures.unshift(...images);
-        ids.unshift(row.dataset.messageId || row.querySelector('[data-message-id]')?.dataset.messageId || label.trim().slice(0, 80));
+        // Labels can change with locale/time or share a long prefix. Without a
+        // native ID the worker fingerprints the complete incoming batch instead.
+        ids.unshift(row.dataset.messageId || row.querySelector('[data-message-id]')?.dataset.messageId || '');
     }
     if (!ids.length) return {reason: 'tin cuối do mình gửi hoặc không rõ người gửi'};
     const latest = pictures.slice(-2);
@@ -189,6 +203,23 @@ READ_THREAD = r"""
         out.profile_url = profileUrl;
     }
     return out;
+}
+"""
+
+
+READ_PROFILE_RELATIONSHIP = r"""
+() => {
+    const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+    const mains = Array.from(document.querySelectorAll('main,[role=main]')).filter(visible);
+    const root = mains.length === 1 ? mains[0] : document.body;
+    const labels = Array.from(root.querySelectorAll('button,[role=button]'))
+        .filter(el => visible(el) && !el.closest('nav,[role=navigation],article,[role=article],[role=dialog],[role=menu]'))
+        .flatMap(el => [el.getAttribute('aria-label') || '', ...(el.innerText || '').split('\n')])
+        .map(text => text.trim()).filter(Boolean);
+    // Read both accessible and visible labels. Friendship always takes priority.
+    if (labels.some(text => /^(?:bạn bè|friends|hủy kết bạn|unfriend)(?:$|[\s.,:(])/iu.test(text))) return 'friend';
+    if (labels.some(text => /^(?:nhắn tin|message|thêm bạn bè|add friend|theo dõi|follow)(?:$|[\s.,:(])/iu.test(text))) return 'non_friend';
+    return false;
 }
 """
 

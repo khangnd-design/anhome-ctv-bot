@@ -3,6 +3,7 @@ import base64
 import json
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -53,7 +54,8 @@ async def page():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
         try:
-            yield await browser.new_page(offline=True)
+            context = await browser.new_context(offline=True)
+            yield await context.new_page()
         finally:
             await browser.close()
 
@@ -1431,3 +1433,373 @@ async def test_all_tab_never_navigates_to_archives_threads_or_external_urls(inbo
     async with sessions() as db:
         assert await FacebookWorker(inbox).poll_messenger_inbox(db, AsyncMock(spec=LLMService), dry_run=True) == 0
     assert 'BAD ALL TAB' not in inbox.events
+
+
+E2EE_URL = 'https://web.facebook.com/messages/e2ee/t/2344602112991829/'
+PROFILE_URL = 'https://web.facebook.com/61551939267984/'
+E2EE_NAME = 'Trần Thành Đạt'
+
+
+@pytest.fixture
+async def e2ee_chat(inbox):
+    """Real E2EE geometry and repeated row scopes, with every tab routed locally."""
+    page = inbox.page
+    profile: dict[str, Any] = {'html': '<main><button>Nhắn tin</button></main>', 'visits': [], 'action': ''}
+    await page.unroute('**/*')
+
+    async def serve(route):
+        if route.request.frame.page == page:
+            await route.fulfill(body='<html></html>')
+            return
+        profile['visits'].append(route.request.url)
+        if profile['action'] == 'network_error':
+            await route.abort('failed')
+        else:
+            body = '<button>Nhắn tin</button>' if 'external.invalid' in route.request.url else profile['html']
+            await route.fulfill(body=body, content_type='text/html; charset=utf-8')
+
+    await page.context.route('**/*', serve)
+    await page.goto(E2EE_URL)
+    await page.set_content('''
+        <style>
+          main { position:absolute; left:360px; width:889px; top:0; }
+          [data-scope=messages_table] { width:100%; padding:8px 0; }
+          [data-scope=messages_table] [dir=auto] { display:inline-block; margin-left:79px; max-width:244px; }
+        </style>
+        <nav role="navigation"><a role="link" href="/999/">Tài khoản khác</a></nav>
+        <main role="main">
+          <h3>Cuộc trò chuyện với Trần Thành Đạt</h3>
+          <a role="link" href="/help/">Trợ giúp</a>
+          <a role="link" href="/messages/t/">Đoạn chat</a>
+          <a role="link" href="/privacy/">Được mã hóa đầu cuối</a>
+          <div id="identity"><a role="link" href="/61551939267984/">Trần Thành Đạt</a><h3>Trần Thành Đạt</h3></div>
+          <a id="profile" role="link" aria-label="Trang cá nhân" href="/61551939267984/">Trang cá nhân</a>
+          <h3>Tin nhắn</h3>
+          <section id="rows">
+            <div data-scope="messages_table" aria-label="Lúc 02:30, Đạt: chào bạn"><div dir="auto">chào bạn</div></div>
+            <div data-scope="messages_table" aria-label="Lúc 02:31, Bạn đã gửi: Dạ"><div dir="auto">Dạ</div></div>
+            <div data-scope="messages_table" aria-label="Lúc 02:32, Đạt: anh xin thông tin phòng trọ"><div dir="auto">anh xin thông tin phòng trọ</div></div>
+            <div data-scope="messages_table" aria-label="Lúc 02:33, Đạt: Bình Tân"><div dir="auto">Bình Tân</div></div>
+          </section>
+          <h3>Soạn</h3><div role="textbox" contenteditable="true"></div>
+        </main>
+        <script>document.querySelector('[role=textbox]').onkeydown = e => {
+          if (e.key==='Enter' && !e.shiftKey) {e.preventDefault();
+            console.log('e2ee sent '+e.target.innerText.trim()); e.target.innerText='';}
+        };</script>
+    ''')
+    yield inbox, page.locator('main'), settings.load_selectors()['facebook_messenger'], profile
+    await page.context.unroute('**/*', serve)
+
+
+async def consult_e2ee(worker, chat, db, llm, **kwargs):
+    inbox, pane, selectors, _ = chat
+    return await worker._consult_messenger_thread(
+        db, await db.get(BotSettings, 1), llm, inbox.page, pane, selectors,
+        '2344602112991829', E2EE_NAME, False, lambda _: None, recovery=True, **kwargs,
+    )
+
+
+@pytest.mark.parametrize('header', ['link_h3', 'h3', 'prefixed_h3', 'english_h3', 'primary'])
+async def test_e2ee_reads_header_and_four_row_scopes_without_grid(e2ee_chat, header):
+    from app.workers.messenger_dom import READ_THREAD
+
+    _, pane, selectors, profile = e2ee_chat
+    if header != 'link_h3':
+        content = {
+            'h3': f'<h3>{E2EE_NAME}</h3>',
+            'prefixed_h3': f'<h3>Cuộc trò chuyện với {E2EE_NAME}</h3>',
+            'english_h3': f'<h3>Conversation with {E2EE_NAME}</h3>',
+            'primary': f'<h2>{E2EE_NAME}</h2>',
+        }[header]
+        await pane.locator('#identity').evaluate('(el, html) => el.innerHTML=html', content)
+    result = await pane.evaluate(READ_THREAD, {
+        's': selectors, 'request': False, 'key': '2344602112991829', 'tag': False,
+    })
+    assert result == {
+        'name': E2EE_NAME, 'text': 'anh xin thông tin phòng trọ\nBình Tân',
+        'ids': ['', ''], 'images': [], 'needs_profile_check': True, 'profile_url': PROFILE_URL,
+    }
+    assert not profile['visits']
+
+
+@pytest.mark.parametrize('buttons', [
+    '<button>Nhắn tin</button>', '<div role="button" aria-label="Message" style="width:100px;height:30px"></div>',
+    '<button>Thêm bạn bè</button><button>Theo dõi</button>',
+])
+async def test_e2ee_verified_profile_replies_once_and_closes_probe(e2ee_chat, sessions, buttons):
+    inbox, _, _, profile = e2ee_chat
+    profile['html'] = '<main>' + buttons + '</main>'
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Dạ còn ạ'])
+    worker = FacebookWorker(inbox)
+    async with sessions() as db:
+        assert await consult_e2ee(worker, e2ee_chat, db, llm) == 1
+        assert await consult_e2ee(worker, e2ee_chat, db, llm) == 0
+        assert [(m.role, m.content) for m in await db.scalars(select(Message).order_by(Message.id))] == [
+            ('user', 'anh xin thông tin phòng trọ\nBình Tân'), ('assistant', 'Dạ còn ạ'),
+        ]
+    assert profile['visits'] == [PROFILE_URL]
+    assert len(inbox.page.context.pages) == 1
+    assert inbox.events.count('e2ee sent Dạ còn ạ') == 1
+    assert llm.consult_customer.await_count == 1
+
+
+@pytest.mark.parametrize('friend_button', [
+    '<button>Bạn bè</button>', '<button>Friends with Trần Thành Đạt</button>',
+    '<button>Hủy kết bạn với Trần Thành Đạt</button>', '<button aria-label="Unfriend Trần Thành Đạt"></button>',
+    '<button aria-label="Bạn bè với Trần Thành Đạt">Nhắn tin</button>',
+])
+async def test_e2ee_friend_profile_always_blocks_even_with_message_button(e2ee_chat, sessions, friend_button):
+    inbox, _, _, profile = e2ee_chat
+    profile['html'] = '<main><button>Nhắn tin</button>' + friend_button + '</main>'
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Không được gửi'])
+    worker = FacebookWorker(inbox)
+    async with sessions() as db:
+        for _ in range(2):
+            assert await consult_e2ee(worker, e2ee_chat, db, llm) == 0
+        assert not await db.scalar(select(Message))
+    assert profile['visits'] == [PROFILE_URL]
+    assert len(inbox.page.context.pages) == 1
+    llm.consult_customer.assert_not_awaited()
+    assert not any(event.startswith('e2ee sent') for event in inbox.events)
+
+
+@pytest.mark.parametrize('state', ['network_error', 'login', 'checkpoint', 'no_buttons', 'hidden_buttons', 'external_redirect'])
+async def test_e2ee_inconclusive_profile_never_sends_and_closes_probe(e2ee_chat, sessions, state):
+    inbox, _, _, profile = e2ee_chat
+    if state == 'network_error':
+        profile['action'] = state
+    elif state == 'login':
+        profile['html'] = '<input type="password"><button>Nhắn tin</button>'
+    elif state in {'checkpoint', 'external_redirect'}:
+        target = '/checkpoint/123' if state == 'checkpoint' else 'https://external.invalid/'
+        if state == 'checkpoint':
+            profile['html'] = f'<button>Nhắn tin</button><script>history.replaceState({{}}, "", "{target}")</script>'
+        else:
+            profile['html'] = f'<script>location.replace("{target}")</script>'
+    elif state == 'hidden_buttons':
+        profile['html'] = '<main><button style="display:none">Nhắn tin</button></main>'
+    else:
+        profile['html'] = '<main><button>Xem thêm</button></main>'
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Không được gửi'])
+    async with sessions() as db:
+        assert await consult_e2ee(FacebookWorker(inbox), e2ee_chat, db, llm) == 0
+        assert not await db.scalar(select(Message))
+    assert len(inbox.page.context.pages) == 1
+    llm.consult_customer.assert_not_awaited()
+
+
+@pytest.mark.parametrize('gate', ['outgoing', 'group', 'friend', 'name', 'paused', 'topic', 'dry_run', 'wrong_owner'])
+async def test_e2ee_gates_reject_before_opening_profile(e2ee_chat, sessions, gate):
+    inbox, pane, _, profile = e2ee_chat
+    if gate == 'outgoing':
+        await pane.locator('[data-scope=messages_table]').last.evaluate(
+            'el => el.setAttribute("aria-label", "Lúc 02:33, You sent: phòng trọ")',
+        )
+    elif gate in {'group', 'friend'}:
+        await pane.evaluate('(el, text) => {const panel=document.createElement("div"); panel.role="status"; panel.textContent=text; el.prepend(panel);}',
+                            '4 thành viên' if gate == 'group' else 'Friends on Facebook')
+    elif gate == 'name':
+        await pane.locator('#identity').evaluate('el => el.innerHTML="<h3>Khách khác</h3>"')
+        await pane.locator('h3').first.evaluate('el => el.remove()')
+    elif gate == 'topic':
+        await pane.locator('#rows').evaluate('el => el.innerHTML=\'<div data-scope="messages_table" aria-label="Lúc 02:33, Đạt: ăn cơm chưa bro"><div dir="auto">ăn cơm chưa bro</div></div>\'')
+    elif gate == 'wrong_owner':
+        await pane.locator('#rows').evaluate('el => el.setAttribute("data-thread-id", "999")')
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Không được gửi'])
+    async with sessions() as db:
+        if gate == 'paused':
+            db.add(Conversation(channel='fb_messenger', external_user_id='2344602112991829', bot_paused=True))
+            await db.commit()
+        assert await consult_e2ee(FacebookWorker(inbox), e2ee_chat, db, llm, dry_run=gate == 'dry_run') == 0
+        assert not await db.scalar(select(Message))
+    assert not profile['visits']
+    llm.consult_customer.assert_not_awaited()
+
+
+async def test_e2ee_profile_evidence_is_bound_to_same_link_during_ai(e2ee_chat, sessions):
+    inbox, pane, _, profile = e2ee_chat
+
+    async def change_profile(*args, **kwargs):
+        await pane.locator('a[href="/61551939267984/"]').evaluate_all(
+            'links => links.forEach(el => el.href="/888/")',
+        )
+        return ConsultationResult(reply_messages=['Không được gửi'])
+
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = change_profile
+    async with sessions() as db:
+        assert await consult_e2ee(FacebookWorker(inbox), e2ee_chat, db, llm) == 0
+        assert not await db.scalar(select(Message))
+    assert profile['visits'] == [PROFILE_URL]
+    assert not any(event.startswith('e2ee sent') for event in inbox.events)
+
+
+async def test_e2ee_relationship_cache_cannot_be_reused_for_changed_profile(e2ee_chat, sessions):
+    inbox, pane, _, profile = e2ee_chat
+    worker = FacebookWorker(inbox)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Dạ'])
+    async with sessions() as db:
+        assert await consult_e2ee(worker, e2ee_chat, db, llm) == 1
+        await pane.locator('a[href="/61551939267984/"]').evaluate_all('links => links.forEach(a => a.href="/888/")')
+        await pane.locator('#rows').evaluate('el => el.insertAdjacentHTML("beforeend", \'<div data-scope="messages_table" data-message-id="new-msg" aria-label="Đạt: giá phòng 4tr còn không"><div dir="auto">giá phòng 4tr còn không</div></div>\')')
+        profile['html'] = '<main><button>Nhắn tin</button><button>Bạn bè</button></main>'
+        assert await consult_e2ee(worker, e2ee_chat, db, llm) == 0
+    assert profile['visits'] == [PROFILE_URL, 'https://web.facebook.com/888/']
+    assert inbox.events.count('e2ee sent Dạ') == 1
+
+
+@pytest.mark.parametrize('target', [
+    'https://external.invalid/123/', 'https://web.facebook.com/messages/archived/t/123/',
+    'https://web.facebook.com/login/', 'http://web.facebook.com/123/',
+    'https://web.facebook.com/profile.php', 'https://web.facebook.com/me/',
+    'https://web.facebook.com:8443/123/', 'https://user@web.facebook.com/123/',
+])
+async def test_e2ee_profile_probe_rejects_unsafe_targets(e2ee_chat, sessions, target):
+    inbox, _, selectors, profile = e2ee_chat
+    async with sessions() as db:
+        result = await FacebookWorker(inbox)._verify_profile_non_friend(
+            db, await db.get(BotSettings, 1), inbox.page, selectors, target, '2344602112991829',
+        )
+        assert result is None
+    assert not profile['visits']
+    assert len(inbox.page.context.pages) == 1
+
+
+@pytest.mark.parametrize('layout', ['primary', 'legacy_table', 'primary_legacy_table', 'single_row', 'ambiguous_lists'])
+async def test_e2ee_message_container_priority_and_legacy_rows(e2ee_chat, layout):
+    from app.workers.messenger_dom import READ_THREAD
+
+    _, pane, selectors, _ = e2ee_chat
+    rows = pane.locator('#rows')
+    if layout in {'legacy_table', 'primary_legacy_table'}:
+        await rows.evaluate('el => {el.querySelectorAll("[data-scope]").forEach(row => {row.removeAttribute("data-scope"); row.setAttribute("role","row");}); el.setAttribute("data-scope","messages_table");}')
+    if layout in {'primary', 'primary_legacy_table'}:
+        await rows.evaluate('el => {const log=document.createElement("div"); log.role="log"; el.replaceWith(log); log.append(el);}')
+    if layout == 'single_row':
+        await rows.evaluate('el => el.querySelectorAll("[data-scope]").forEach((row,i) => {if(i<3) row.remove();})')
+    elif layout == 'ambiguous_lists':
+        await rows.evaluate('el => {el.role="log"; el.insertAdjacentHTML("afterend", "<div role=log>Vùng khác</div>");}')
+    result = await pane.evaluate(READ_THREAD, {'s': selectors, 'request': False, 'key': '2344602112991829'})
+    if layout == 'ambiguous_lists':
+        assert result == {'reason': 'không xác định được vùng tin nhắn'}
+    else:
+        assert result['name'] == E2EE_NAME
+        assert result['text'] == ('Bình Tân' if layout == 'single_row' else 'anh xin thông tin phòng trọ\nBình Tân')
+        assert result['needs_profile_check'] is True
+
+
+@pytest.mark.parametrize('direction', [
+    'right', 'center', 'vietnamese_outgoing', 'english_outgoing',
+    'outgoing_empty', 'unknown_empty', 'outgoing_sticker',
+])
+async def test_e2ee_never_treats_outgoing_or_ambiguous_alignment_as_incoming(e2ee_chat, direction):
+    from app.workers.messenger_dom import READ_THREAD
+
+    _, pane, selectors, _ = e2ee_chat
+    row = pane.locator('[data-scope=messages_table]').last
+    if direction in {'outgoing_empty', 'unknown_empty', 'outgoing_sticker'}:
+        label = '' if direction == 'unknown_empty' else 'Lúc 02:34, Bạn đã gửi một nhãn dán'
+        content = '<img alt="sticker" width="32" height="32">' if direction == 'outgoing_sticker' else ''
+        await pane.locator('#rows').evaluate('(el, html) => el.insertAdjacentHTML("beforeend",html)',
+                                            f'<div data-scope="messages_table" aria-label="{label}">{content}</div>')
+    elif direction in {'right', 'center'}:
+        await row.locator('[dir=auto]').evaluate('(el, margin) => el.style.marginLeft=margin',
+                                               '650px' if direction == 'right' else '400px')
+    else:
+        label = 'Lúc 02:33, Bạn: phòng trọ' if direction == 'vietnamese_outgoing' else 'At 02:33, You sent: phòng trọ'
+        await row.evaluate('(el, label) => el.setAttribute("aria-label",label)', label)
+    assert await pane.evaluate(READ_THREAD, {'s': selectors, 'request': False, 'key': '2344602112991829'}) == {
+        'reason': 'tin cuối do mình gửi hoặc không rõ người gửi',
+    }
+
+
+@pytest.mark.parametrize('target', [
+    'https://external.invalid/123/', 'https://facebook.com.evil.invalid/123/',
+    'https://web.facebook.com/messages/t/123/', 'https://web.facebook.com/help/',
+    'https://web.facebook.com/profile.php', 'https://web.facebook.com/me/',
+])
+async def test_e2ee_does_not_use_unsafe_or_quoted_profile_links(e2ee_chat, target):
+    from app.workers.messenger_dom import READ_THREAD
+
+    _, pane, selectors, _ = e2ee_chat
+    await pane.locator('#identity').evaluate('(el, name) => el.innerHTML="<h3>"+name+"</h3>"', E2EE_NAME)
+    await pane.locator('#profile').evaluate('(el, href) => el.href=href', target)
+    await pane.locator('#rows [data-scope]').last.evaluate(
+        'el => el.insertAdjacentHTML("beforeend", \'<blockquote><a role="link" aria-label="Trang cá nhân" href="/777/">Trang cá nhân</a></blockquote>\')',
+    )
+    assert await pane.evaluate(READ_THREAD, {'s': selectors, 'request': False, 'key': '2344602112991829'}) == {
+        'reason': 'chưa xác nhận được trạng thái chưa kết bạn',
+    }
+
+
+async def test_e2ee_cached_non_friend_is_rechecked_after_expiry(e2ee_chat, sessions, monkeypatch):
+    inbox, _, selectors, profile = e2ee_chat
+    clock = [1000.0]
+    monkeypatch.setattr('app.workers.facebook_worker.monotonic', lambda: clock[0])
+    worker = FacebookWorker(inbox)
+    async with sessions() as db:
+        cfg = await db.get(BotSettings, 1)
+        assert await worker._verify_profile_non_friend(db, cfg, inbox.page, selectors, PROFILE_URL, '2344602112991829') is True
+        profile['html'] = '<main><button>Nhắn tin</button><button>Bạn bè</button></main>'
+        clock[0] += 600
+        assert await worker._verify_profile_non_friend(db, cfg, inbox.page, selectors, PROFILE_URL, '2344602112991829') is False
+    assert profile['visits'] == [PROFILE_URL, PROFILE_URL]
+    assert len(inbox.page.context.pages) == 1
+
+
+async def test_e2ee_profile_network_failure_is_not_cached_as_non_friend(e2ee_chat, sessions):
+    inbox, _, _, profile = e2ee_chat
+    worker = FacebookWorker(inbox)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Dạ'])
+    async with sessions() as db:
+        profile['action'] = 'network_error'
+        assert await consult_e2ee(worker, e2ee_chat, db, llm) == 0
+        profile['action'] = ''
+        assert await consult_e2ee(worker, e2ee_chat, db, llm) == 1
+    assert profile['visits'] == [PROFILE_URL, PROFILE_URL]
+    assert inbox.events.count('e2ee sent Dạ') == 1
+
+
+async def test_e2ee_friend_banner_appearing_after_profile_check_still_blocks(e2ee_chat, sessions):
+    inbox, pane, _, _ = e2ee_chat
+
+    async def become_friends(*args, **kwargs):
+        await pane.evaluate('el => el.insertAdjacentHTML("afterbegin", "<div role=status>Friends on Facebook</div>")')
+        return ConsultationResult(reply_messages=['Không được gửi'])
+
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = become_friends
+    async with sessions() as db:
+        assert await consult_e2ee(FacebookWorker(inbox), e2ee_chat, db, llm) == 0
+        assert not await db.scalar(select(Message))
+    assert not any(event.startswith('e2ee sent') for event in inbox.events)
+
+
+async def test_e2ee_read_all_poll_recovers_customer_and_deduplicates(e2ee_chat, recovery_inbox, sessions):
+    inbox, pane, _, profile = e2ee_chat
+    caption = await pane.inner_html()
+    css = await inbox.page.locator('style').inner_text()
+    key = '2344602112991829'
+    inbox.folders[CHATS] = (
+        f'<style>{css}</style><div role="row" data-unread="false"><a href="{E2EE_URL}">'
+        f'<strong>{E2EE_NAME}</strong><span data-testid="message-preview">anh xin thông tin phòng trọ</span></a></div>'
+        f'<template id="t{key}">{caption}</template>'
+    )
+    assert recovery_inbox is inbox
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=['Dạ còn ạ'])
+    worker = FacebookWorker(inbox)
+    async with sessions() as db:
+        assert await worker.poll_messenger_inbox(db, llm) == 1
+        assert await worker.poll_messenger_inbox(db, llm) == 0
+        assert len(list(await db.scalars(select(Message).where(Message.role == 'assistant')))) == 1
+    assert profile['visits'] == [PROFILE_URL]
+    assert inbox.events.count('send '+key+' Dạ còn ạ') == 1
+    assert ARCHIVED not in inbox.visits

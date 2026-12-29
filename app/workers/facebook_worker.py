@@ -8,8 +8,9 @@ import random
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 from uuid import uuid4
 
 from playwright.async_api import Error as PlaywrightError
@@ -32,7 +33,7 @@ from app.services.room_context import get_passive_room_context
 from app.services.rental_trigger import matches_rental_trigger, split_trigger_keywords
 from app.services.room_matcher import rank_matching_rooms
 from app.workers.browser_manager import BrowserManager, update_platform_status
-from app.workers.messenger_dom import FIND_REQUEST_ACCEPT, READ_THREAD, SCAN_THREADS
+from app.workers.messenger_dom import FIND_REQUEST_ACCEPT, READ_PROFILE_RELATIONSHIP, READ_THREAD, SCAN_THREADS
 
 logger = logging.getLogger(__name__)
 MESSENGER_URL = re.compile(r"https://(?:web\.|www\.)?facebook\.com/messages/.*", re.IGNORECASE)
@@ -49,6 +50,32 @@ def _thread_id(url: str) -> str:
 
 class _StopMessenger(Exception):
     """Stop the whole poll when the account or operator needs attention."""
+
+
+def _facebook_profile_key(url: str) -> str:
+    """Validate a profile destination before opening a tab or trusting a redirect."""
+    try:
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in {"facebook.com", "www.facebook.com", "web.facebook.com", "m.facebook.com"}
+            or parsed.username or parsed.password or parsed.port not in {None, 443}
+        ):
+            return ""
+        if parsed.path == "/profile.php":
+            identity = parse_qs(parsed.query).get("id", [""])[0]
+            return identity if re.fullmatch(r"\d+", identity) else ""
+        identity = parsed.path.strip("/").casefold()
+        if not re.fullmatch(r"[\w.-]+", identity) or identity in {
+            "messages", "help", "groups", "settings", "marketplace", "watch", "gaming",
+            "login", "checkpoint", "captcha", "recover", "privacy", "policies", "notifications",
+            "friends", "me", "home", "home.php", "search", "pages", "events", "share",
+            "reel", "reels", "story", "stories", "photo", "photos", "l.php", "profile.php",
+        }:
+            return ""
+        return identity
+    except ValueError:
+        return ""
 
 
 GROUP_URL = re.compile(
@@ -77,6 +104,7 @@ class FacebookWorker:
     def __init__(self, manager: BrowserManager) -> None:
         self.manager = manager
         self._publish_lock = asyncio.Lock()
+        self._profile_relationship_cache: dict[tuple[str, str], tuple[bool, float]] = {}
 
     async def scrape_source_groups(self, session: AsyncSession, llm: LLMService) -> int:
         cfg = await session.get(BotSettings, 1)
@@ -868,65 +896,57 @@ class FacebookWorker:
     async def _verify_profile_non_friend(
         self, session, cfg, page, s, profile_url: str, key: str
     ) -> bool | None:
-        cache = getattr(self, "_profile_relationship_cache", None)
-        if cache is None:
-            cache = {}
-            self._profile_relationship_cache = cache
-        cached = cache.get(key)
-        if cached == "non_friend":
-            return True
-        if cached == "friend":
-            return False
-        if not profile_url or not hasattr(page, "context"):
+        identity = _facebook_profile_key(profile_url)
+        if not identity or not hasattr(page, "context"):
             return None
+        await self._messenger_guard(session, cfg, page, s)
+        cache_key = (key, identity)
+        cached = self._profile_relationship_cache.get(cache_key)
+        if cached and cached[1] > monotonic():
+            return cached[0]
         probe = None
         try:
             probe = await page.context.new_page()
             await probe.goto(profile_url, wait_until="domcontentloaded", timeout=20000)
+            if (
+                re.search(r"/(checkpoint|captcha|login|recover)(?:[/?#]|$)", probe.url, re.IGNORECASE)
+                or await self.manager.detect_login_wall(probe, s["login_wall_indicators"])
+            ):
+                await update_platform_status(
+                    session, "facebook", "needs_attention", "Facebook yêu cầu đăng nhập hoặc xác minh trang cá nhân."
+                )
+                return None
+            if _facebook_profile_key(probe.url) != identity:
+                return None
+            result = await probe.wait_for_function(READ_PROFILE_RELATIONSHIP, timeout=5000)
             try:
-                await probe.locator("[role='button'], button").filter(
-                    has_text=re.compile(
-                        r"Nhắn tin|Message|Bạn bè|Friends|Thêm bạn bè|Add friend|Theo dõi|Follow",
-                        re.IGNORECASE,
-                    )
-                ).first.wait_for(state="visible", timeout=8000)
-            except PlaywrightTimeout:
-                await asyncio.sleep(1.5)
-            if await self.manager.detect_login_wall(probe, s.get("login_wall_indicators", [])):
+                relationship = await result.json_value()
+            finally:
+                await result.dispose()
+            # A redirect or checkpoint can occur while the profile controls load.
+            if (
+                _facebook_profile_key(probe.url) != identity
+                or await self.manager.detect_login_wall(probe, s["login_wall_indicators"])
+            ):
                 return None
-            if re.search(r"/(checkpoint|captcha|login)(?:[/?#]|$)", probe.url, re.IGNORECASE):
-                return None
-            buttons = await probe.evaluate(
-                """() => Array.from(document.querySelectorAll('[role="button"], button'))
-                    .filter(el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible')
-                    .map(el => (el.getAttribute('aria-label') || el.innerText || '').trim().split('\\n')[0].trim())
-                    .filter(Boolean)"""
-            )
-            friend_re = re.compile(
-                r"^(?:bạn bè|friends|hủy kết bạn|unfriend|đã gửi lời mời|cancel request)$",
-                re.IGNORECASE,
-            )
-            non_friend_proof_re = re.compile(
-                r"^(?:nhắn tin|message|thêm bạn bè|kết bạn(?:\s+với\b.*)?|add friend|theo dõi|follow|đang theo dõi|following)$",
-                re.IGNORECASE,
-            )
-            if any(friend_re.match(b) for b in buttons):
-                cache[key] = "friend"
-                return False
-            if any(non_friend_proof_re.match(b) for b in buttons):
-                cache[key] = "non_friend"
-                return True
-            logger.info("[Messenger] Profile check inconclusive for %s: buttons=%s", key, buttons[:15])
-            return None
+            await self._messenger_guard(session, cfg, page, s)
+            is_non_friend = relationship == "non_friend"
+            if len(self._profile_relationship_cache) >= 256:
+                self._profile_relationship_cache.pop(next(iter(self._profile_relationship_cache)))
+            # Session cache is bounded and expires so later friendship changes are rechecked.
+            self._profile_relationship_cache[cache_key] = (is_non_friend, monotonic() + 300)
+            return is_non_friend
         except (PlaywrightError, OSError, RuntimeError, ValueError) as exc:
-            logger.warning("[Messenger] Profile check failed for %s: %s", key, exc)
+            logger.warning(
+                "[Messenger] Không xác minh được trang cá nhân (%s).", type(exc).__name__,
+            )
             return None
         finally:
             if probe is not None:
                 try:
                     await probe.close()
-                except (PlaywrightError, OSError, RuntimeError):
-                    pass
+                except (PlaywrightError, OSError, RuntimeError) as exc:
+                    logger.warning("[Messenger] Không đóng được tab xác minh (%s).", type(exc).__name__)
 
     async def _consult_messenger_thread(
         self, session, cfg, llm, page, pane, s, key, expected_name, request, log, *,
@@ -946,12 +966,6 @@ class FacebookWorker:
             args["request"] = True
             args["acceptedRequest"] = True
         batch = await pane.evaluate(READ_THREAD, {**args, "tag": True})
-        if (
-            batch.get("reason") == "chưa xác nhận được trạng thái chưa kết bạn"
-            and "/messages/e2ee/" in page.url
-        ):
-            await asyncio.sleep(1.5)
-            batch = await pane.evaluate(READ_THREAD, {**args, "tag": True})
         if accepted_batch and batch != accepted_batch:
             args.pop("acceptedRequest", None)
             batch = await pane.evaluate(READ_THREAD, {**args, "tag": True})
@@ -969,21 +983,6 @@ class FacebookWorker:
                 scan_state.status = "ignored"
             log(f"Bỏ qua · {batch['reason']}.")
             return 0
-        if batch.get("needs_profile_check"):
-            is_non_friend = await self._verify_profile_non_friend(
-                session, cfg, page, s, batch.get("profile_url", ""), key
-            )
-            if is_non_friend is False:
-                if scan_state:
-                    scan_state.status = "ignored"
-                log("Bỏ qua · bạn bè (xác minh trang cá nhân).")
-                return 0
-            if is_non_friend is not True:
-                log("Bỏ qua · chưa xác nhận được trạng thái chưa kết bạn (xác minh trang cá nhân).")
-                return 0
-            args["profileVerifiedNonFriend"] = True
-            batch.pop("needs_profile_check", None)
-            batch.pop("profile_url", None)
         if not expected_name or batch["name"].casefold() != expected_name.casefold():
             log("Tên trên danh sách và khung chat không khớp.")
             return 0
@@ -1012,6 +1011,24 @@ class FacebookWorker:
                 scan_state.status = "ignored"
             log("Bỏ qua tin ngoài chủ đề thuê trọ.")
             return 0
+
+        if batch.get("needs_profile_check"):
+            profile_url = batch["profile_url"]
+            is_non_friend = await self._verify_profile_non_friend(session, cfg, page, s, profile_url, key)
+            if is_non_friend is False:
+                if scan_state:
+                    scan_state.status = "ignored"
+                log("Bỏ qua · bạn bè (xác minh trang cá nhân).")
+                return 0
+            if is_non_friend is not True:
+                log("Bỏ qua · chưa xác nhận được trạng thái chưa kết bạn (xác minh trang cá nhân).")
+                return 0
+            args["verifiedProfileUrl"] = profile_url
+            batch.pop("needs_profile_check")
+            batch.pop("profile_url")
+            if _thread_id(page.url) != key or await pane.evaluate(READ_THREAD, {**args, "tag": True}) != batch:
+                log("Hội thoại thay đổi trong lúc xác minh trang cá nhân. Đã dừng.")
+                return 0
 
         paths = []
         # Older rows may load lazily. Prefer the newest native message ID across scans.

@@ -59,6 +59,8 @@ facebook_messenger:
   preview: "[data-testid='message-preview'], [data-scope='message_preview']"
   thread_pane: "[role='main'], main"
   thread_header_name: "header h2, h1, h2, [role='heading'][aria-level='2']"
+  thread_header_fallback: "a[role='link'][href], h3, [role='heading'][aria-level='3']"
+  profile_link: "a[aria-label*='Trang cá nhân' i], a[aria-label*='Profile' i], a[role='link'][href]"
   relationship_panel: "header, [role='banner'], [role='status'], [role='complementary'], [data-testid='thread-info'], [data-testid='thread-header'], [role='button'], button"
   non_friend_indicators:
     - '^(?:các bạn |hai bạn |bạn và .+ )?(?:không phải (?:là )?bạn bè|chưa (?:kết bạn|là bạn bè))(?: trên facebook)?[.!]?$'
@@ -71,8 +73,10 @@ facebook_messenger:
     - '\d+\s+(thành viên|người tham gia|members?|participants?|people)'
     - '(nhóm chat|đoạn chat nhóm|thông tin nhóm|group chat|group info|xem thành viên|see members|add people|thêm người)'
   request_accept: '^(Chấp nhận|Accept)$'
+  message_list_primary: "[role='log'], [role='grid'][aria-label*='Tin nhắn' i], [role='grid'][aria-label*='Messages' i]"
+  message_table: "[data-scope='messages_table']"
   message_list: "[role='log'], [role='grid'][aria-label*='Tin nhắn' i], [role='grid'][aria-label*='Messages' i], [data-scope='messages_table']"
-  message_row: "[role='row'], [data-message-id]"
+  message_row: "[role='row'], [data-message-id], [data-scope='messages_table']"
   message_text: "div[dir='auto'], [data-testid='message-text']"
   incoming_images: "img[src]:not([role='presentation'][width='32']):not([alt*='emoji' i]):not([alt*='sticker' i])"
   message_input: "div[role='textbox'][contenteditable='true']"
