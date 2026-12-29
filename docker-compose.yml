@@ -1,0 +1,18 @@
+services:
+  bot:
+    build: .
+    ports:
+      - "127.0.0.1:7860:7860"
+    env_file:
+      - .env
+    environment:
+      IN_DOCKER: "1"
+      NOVNC_ENABLED: "1"
+      DATABASE_URL: sqlite+aiosqlite:////app/data/anhome_bot.db
+    volumes:
+      - ./data:/app/data
+    shm_size: 1gb
+    restart: unless-stopped
+    stop_grace_period: 120s
+    security_opt:
+      - no-new-privileges:true

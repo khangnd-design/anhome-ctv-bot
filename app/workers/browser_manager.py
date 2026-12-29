@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
+import sys
 from datetime import datetime
 from typing import Any
 
@@ -56,6 +59,16 @@ class BrowserManager:
                     "viewport": {"width": 1280, "height": 840},
                     "locale": "vi-VN",
                 }
+                if channel in ("chrome", "msedge") and (
+                    sys.platform.startswith("linux") and not shutil.which(
+                        "google-chrome" if channel == "chrome" else "microsoft-edge"
+                    )
+                ):
+                    channel = None
+                if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+                    launch_kwargs["headless"] = False
+                if settings.in_docker:
+                    launch_kwargs["args"] = ["--disable-dev-shm-usage", "--no-sandbox"]
                 if channel in ("chrome", "msedge"):
                     try:
                         ctx = await pw.chromium.launch_persistent_context(

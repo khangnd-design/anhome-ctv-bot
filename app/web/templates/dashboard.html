@@ -59,10 +59,32 @@
         </button>
         {% endif %}
       </form>
+      {% if admin_auth_enabled %}
+      <form method="post" action="/logout"><button class="rounded border border-stone-300 px-3 py-1.5 text-xs font-semibold" type="submit">Đăng xuất</button></form>
+      {% endif %}
     </div>
   </header>
 
   <main class="mx-auto max-w-7xl space-y-8 px-6 py-6">
+    {% if novnc_enabled or cloud_configured %}
+    <section class="flex flex-wrap items-center gap-3" aria-label="Công cụ Cloud">
+      {% if novnc_enabled %}<a class="rounded border border-stone-300 bg-white px-3 py-2 text-sm" href="/vnc/vnc.html?autoconnect=true&amp;resize=scale&amp;path=vnc/websockify" target="_blank" rel="noopener">Mở màn hình trình duyệt (noVNC)</a>{% endif %}
+      {% if cloud_configured %}<button id="cloud-backup" class="rounded bg-emerald-700 px-3 py-2 text-sm font-semibold text-white" type="button">Sao lưu Cloud ngay</button><span id="cloud-backup-result" role="status" class="text-sm"></span>{% endif %}
+    </section>
+    <script>
+      document.getElementById('cloud-backup')?.addEventListener('click', async function () {
+        this.disabled = true;
+        const output = document.getElementById('cloud-backup-result');
+        output.textContent = 'Đang sao lưu…';
+        try {
+          const response = await fetch('/api/cloud/backup-now', {method:'POST'});
+          const result = await response.json();
+          output.textContent = response.ok ? result.message : result.detail || 'Sao lưu thất bại.';
+        } catch { output.textContent = 'Mất kết nối khi sao lưu. Kiểm tra lại trước khi thử tiếp.'; }
+        finally { this.disabled = false; }
+      });
+    </script>
+    {% endif %}
     {% if cfg and cfg.emergency_paused %}
     <div class="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
       <strong>Hệ thống đang TẠM DỪNG KHẨN CẤP.</strong> Toàn bộ tác vụ quét bài, đăng nhóm, trả lời tin nhắn và đẩy đơn Nhatrovn đã ngưng.

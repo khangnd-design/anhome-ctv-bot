@@ -34,6 +34,16 @@ class AppConfig(BaseSettings):
     nhatrovn_username: str = Field(default="", repr=False, exclude=True)
     nhatrovn_password: str = Field(default="", repr=False, exclude=True)
     nhatrovn_keepalive_minutes: int = Field(default=25, ge=1)
+    dashboard_admin_username: str = "admin"
+    dashboard_admin_password: str = Field(default="", repr=False, exclude=True)
+    dashboard_session_secret: str = Field(default="", repr=False, exclude=True)
+    public_base_url: str = ""
+    hf_token: str = Field(default="", repr=False, exclude=True)
+    hf_state_dataset_repo: str = ""
+    state_encryption_key: str = Field(default="", repr=False, exclude=True)
+    cloud_backup_interval_minutes: int = Field(default=30, ge=1)
+    novnc_enabled: bool = False
+    in_docker: bool = False
     browser_headless: bool = False
     selectors_config_path: str = "config/selectors.yaml"
 

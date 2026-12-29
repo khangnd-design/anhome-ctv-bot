@@ -1,3 +1,12 @@
+---
+title: Anhome CTV Console
+emoji: 🏠
+colorFrom: green
+colorTo: gray
+sdk: docker
+app_port: 7860
+---
+
 # Anhome / Nhatrovn CTV Automation & AI Chatbot
 
 Local Windows end-to-end automation and AI consultation console built for **Anhome / Nhatrovn.vn** rental collaborators (CTV) across Ho Chi Minh City, Hanoi, Binh Duong, Can Tho, and Da Nang.

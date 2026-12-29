@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.db.database import AsyncSessionLocal
 from app.db.models import BotSettings, Conversation, Lead, PlatformStatus
+from app.services.cloud_state_sync import StateSyncError, backup_state_to_hf, cloud_state_configured
 from app.services.llm_provider import (
     LLMService,
     MuseWebBackend,
@@ -65,7 +66,19 @@ class BotScheduler:
             self.job_keep_alive_nhatrovn, "interval", minutes=settings.nhatrovn_keepalive_minutes,
             id="keep_alive_nhatrovn", max_instances=1, coalesce=True,
         )
+        if cloud_state_configured():
+            self.scheduler.add_job(
+                self.job_cloud_state_backup, "interval", minutes=settings.cloud_backup_interval_minutes,
+                id="cloud_state_backup", max_instances=1, coalesce=True,
+            )
         self.scheduler.start()
+
+    async def job_cloud_state_backup(self) -> None:
+        if cloud_state_configured():
+            try:
+                await backup_state_to_hf()
+            except StateSyncError:
+                logger.error("Scheduled encrypted cloud backup failed. Local state has been preserved.")
 
     def shutdown(self) -> None:
         if self.scheduler.running:

@@ -6,6 +6,7 @@ import json
 import logging
 import random
 import shutil
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -33,6 +34,24 @@ from app.db.models import (
     Room,
 )
 from app.scheduler import bot_scheduler, build_llm_service
+from app.services.admin_auth import (
+    COOKIE,
+    SESSION_SECONDS,
+    AdminAuthMiddleware,
+    authenticated,
+    issue_session,
+    login_failures,
+    rate_limited,
+    same_origin,
+    valid_credentials,
+)
+from app.services.cloud_state_sync import (
+    StateSyncError,
+    backup_state_to_hf,
+    cloud_state_configured,
+    restore_state_from_hf,
+)
+from app.services.novnc_proxy import router as novnc_router
 from app.services.caption_processor import replace_contact_info
 from app.services.commission import calculate_anhome_commission
 from app.services.facebook_graph_api import extract_messenger_events, send_page_message
@@ -58,14 +77,72 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if (settings.in_docker or settings.public_base_url) and not settings.dashboard_admin_password:
+        raise RuntimeError("DASHBOARD_ADMIN_PASSWORD is required for cloud deployments.")
+    await restore_state_from_hf()
     await init_db()
     bot_scheduler.start()
-    yield
-    bot_scheduler.shutdown()
-    await browser_manager.close_all()
+    try:
+        yield
+    finally:
+        bot_scheduler.shutdown()
+        try:
+            await browser_manager.close_all()
+        finally:
+            try:
+                await backup_state_to_hf()
+            except StateSyncError:
+                logger.error("Final encrypted cloud backup failed. Local state has been preserved.")
 
 
 app = FastAPI(title="Anhome CTV Automation & Chatbot", lifespan=lifespan)
+app.add_middleware(AdminAuthMiddleware)
+app.include_router(novnc_router)
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    if not settings.dashboard_admin_password or authenticated(request):
+        return RedirectResponse("/", 303)
+    return templates.TemplateResponse(request=request, name="login.html", context={"error": ""})
+
+
+@app.post("/login")
+async def login(request: Request, username: str = Form(""), password: str = Form("")):
+    if not settings.dashboard_admin_password:
+        return RedirectResponse("/", 303)
+    if not same_origin(request):
+        raise HTTPException(403, "Origin rejected")
+    ip = request.client.host if request.client else "unknown"
+    if rate_limited(ip):
+        return templates.TemplateResponse(request=request, name="login.html", status_code=429,
+                                          headers={"Retry-After": "300"}, context={"error": "Thử lại sau 5 phút."})
+    if not valid_credentials(username, password):
+        login_failures[ip].append(time.monotonic())
+        return templates.TemplateResponse(request=request, name="login.html", status_code=401,
+                                          context={"error": "Tên đăng nhập hoặc mật khẩu không đúng."})
+    login_failures.pop(ip, None)
+    response = RedirectResponse("/", 303)
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+    response.set_cookie(COOKIE, issue_session(), max_age=SESSION_SECONDS, httponly=True, secure=secure, samesite="lax")
+    return response
+
+
+@app.post("/logout")
+async def logout():
+    response = RedirectResponse("/login" if settings.dashboard_admin_password else "/", 303)
+    response.delete_cookie(COOKIE, httponly=True, samesite="lax")
+    return response
+
+
+@app.post("/api/cloud/backup-now")
+async def backup_cloud_now():
+    if not cloud_state_configured():
+        raise HTTPException(409, "Chưa cấu hình đủ thông tin sao lưu Cloud.")
+    try:
+        return await backup_state_to_hf()
+    except StateSyncError:
+        raise HTTPException(502, "Không sao lưu được Cloud. Kiểm tra cấu hình và quyền Dataset.") from None
 
 
 def _format_vnd(amount: int) -> str:
@@ -177,6 +254,9 @@ async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
             "source_zalo_groups": source_zalo_groups,
             "source_zalo_groups_error": source_zalo_groups_error,
             "golden_hours_text": golden_hours_text,
+            "admin_auth_enabled": bool(settings.dashboard_admin_password),
+            "novnc_enabled": settings.novnc_enabled,
+            "cloud_configured": cloud_state_configured(),
         },
     )
 
