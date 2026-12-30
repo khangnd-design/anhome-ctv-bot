@@ -256,3 +256,60 @@ def test_messages_with_previously_saved_images_can_be_grouped():
     assert len(posts) == 1
     assert posts[0].message_ids == ["photo", "caption"]
     assert posts[0].image_paths == ["rooms/12/room.jpg"]
+
+
+def test_go_dau_captions_pair_with_following_albums_without_rental_price():
+    first = (
+        "178 Gò Dầu, Phường Tân Sơn Nhì, Quận Tân Phú, Thành phố Hồ Chí Minh\n"
+        "- thang máy cho nuôi thú\n"
+        "#3tr7 - sẵn máy lạnh cửa sổ trời thang máy\n"
+        "Điện: 3,500/kWh\nNước: 80,000/ng\nXe: 100,000/xe\n"
+        "Quản lý: 80,000/ph\nWifi: 50,000/ph"
+    )
+    second = "38 gò dầu\nđiện 3k8 nước 100 xe 100 dịch vụ 150\nchưa nội thất, có kệ bếp, gác"
+    posts = parse_group_posts([
+        message("caption1", first),
+        message("album", images=["a.jpg", "b.jpg", "c.jpg"]),
+        message("separator", "🌻🌻🌻🌻🌻🌻🌻🌻🌻"),
+        message("caption2", second),
+        message("photo", images=["d.jpg"]),
+    ])
+    assert [(post.raw_caption, post.image_urls) for post in posts] == [
+        (first, ["a.jpg", "b.jpg", "c.jpg"]),
+        (second, ["d.jpg"]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "Điện 3k8 nước 100, dịch vụ 150",
+        "Chưa nội thất, có kệ bếp, gác",
+        "38 Gò Dầu, có thang máy",
+        "📍 38 Gò Dầu\nCó ban công",
+        "WC riêng, giờ giấc tự do",
+        "Cho nuôi thú và có cửa sổ",
+    ],
+)
+def test_cost_and_amenity_signals_accept_room_details_without_price(caption):
+    posts = parse_group_posts([message("caption", caption), message("photo", images=["room.jpg"])])
+    assert len(posts) == 1
+    assert posts[0].raw_caption == caption
+    assert posts[0].image_urls == ["room.jpg"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Điện nước hôm nay tính thế nào chị?",
+        "38 gò dầu có thang máy không?",
+        "38 Gò Dầu giá 3tr7 có máy lạnh không?",
+        "Wifi wifi wifi cả nhà ơi",
+        "Cảm ơn chị, em nhận được rồi nhé",
+        "Em đi xem phim rồi về nhé",
+        "Điện thoại em bị hỏng xe rồi",
+        "điện nước",
+    ],
+)
+def test_amenity_matching_ignores_questions_repeated_words_and_chatter(text):
+    assert parse_group_posts([message("noise", text), message("photo", images=["room.jpg"])]) == []

@@ -76,11 +76,30 @@ READ_MESSAGES_JS = r"""
         const textNodes = Array.from(clone.querySelectorAll(s.message_text));
         const outerText = textNodes.filter(el => !textNodes.some(other => other !== el && other.contains(el)));
         const content = outerText.map(el => el.textContent.trim()).filter(Boolean).join('\n');
+        const inExcluded = el => {
+            const hit = el.closest(excluded);
+            return Boolean(hit && hit !== row && row.contains(hit));
+        };
+        const isMedia = el => !inExcluded(el) && !el.closest(s.quote) &&
+            el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
         const images = Array.from(row.querySelectorAll('img')).filter(img => {
-            if (img.closest(excluded) || img.closest(s.quote)) return false;
-            return Math.max(img.naturalWidth, Number(img.getAttribute('width'))) >= 120 &&
-                Math.max(img.naturalHeight, Number(img.getAttribute('height'))) >= 80;
+            if (!isMedia(img)) return false;
+            const rect = img.getBoundingClientRect();
+            return Math.max(img.naturalWidth, Number(img.getAttribute('width')), Math.round(rect.width)) >= 64 &&
+                Math.max(img.naturalHeight, Number(img.getAttribute('height')), Math.round(rect.height)) >= 64;
         });
+        // HD album tiles can use a CSS background instead of an img element.
+        const backgroundURLs = [];
+        for (const el of row.querySelectorAll('*')) {
+            if (!isMedia(el)) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 64 || rect.height < 64) continue;
+            const background = getComputedStyle(el).backgroundImage;
+            for (const match of background.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]+))\s*\)/g)) {
+                const url = match[1] || match[2] || match[3] || '';
+                if (/^(?:https?:\/\/|blob:)/i.test(url)) backgroundURLs.push(url);
+            }
+        }
         const reactions = Array.from(row.querySelectorAll(s.reaction)).filter(el =>
             !el.closest(s.reaction_picker) && !el.hidden && el.getClientRects().length > 0 &&
                 getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none'
@@ -90,7 +109,8 @@ READ_MESSAGES_JS = r"""
         const frame = row.querySelector('[data-component="message-content-view"]') || row;
         const qids = [row.getAttribute('data-qid'), ...Array.from(row.querySelectorAll('[data-qid]'))
             .map(el => el.getAttribute('data-qid'))].filter(Boolean);
-        const rawID = row.getAttribute('data-msg-id') || row.getAttribute('data-message-id') || row.id || frame.id;
+        const rawID = row.getAttribute('data-msg-id') || row.getAttribute('data-message-id') || row.id || frame.id ||
+            qids[0]?.split('@')[1]?.split('_')[0] || qids[0]?.split('@')[0] || '';
         const msgID = rawID.replace(/^(?:bb_msg_id_|message-frame_)/, '');
         const aliases = Array.from(new Set([msgID, ...qids.flatMap(qid =>
             [qid, qid.split('@')[0], qid.split('@')[1]?.split('_')[0]])].filter(Boolean)));
@@ -100,7 +120,7 @@ READ_MESSAGES_JS = r"""
             !img.closest('.avatar,.zavatar,[class*="sticker"]')).map(imageURL) : [];
         return {
             msg_id: msgID, msg_id_aliases: aliases, sender, text: content,
-            image_urls: Array.from(new Set(images.map(imageURL).filter(Boolean))),
+            image_urls: Array.from(new Set([...images.map(imageURL), ...backgroundURLs].filter(Boolean))),
             image_ids: images.map(img => img.id).filter(Boolean), reactions,
             timestamp: row.getAttribute('data-timestamp') || text(row.querySelector(s.timestamp)),
             is_system: row.matches(s.system_message) || Boolean(row.querySelector(s.system_message)),
@@ -115,7 +135,7 @@ READ_MESSAGES_JS = r"""
 
 DEFAULT_SELECTORS = {
     "message_pane": "#messageView, #chatView, [data-zalo-messages]",
-    "message_row": '[data-component="bubble-message"], [data-msg-id], [data-message-id], [id^="message-frame_"], .message-item, .chat-message',
+    "message_row": '[data-component="bubble-message"], [data-msg-id], [data-message-id], [id^="message-frame_"], .message-item, .chat-message, .chat-item[data-qid], [data-component="message-content-view"]',
     "message_text": '[data-component="message-text-content"], .card--text, .text-message__container, [data-message-text], .text',
     "sender": ".message-sender-name, .sender-name, .message-sender, .card__sender",
     "timestamp": ".message-send-time, .send-time, time",

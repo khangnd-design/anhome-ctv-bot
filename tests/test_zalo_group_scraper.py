@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Locator, async_playwright
 from sqlalchemy import func, select, text
@@ -693,3 +693,189 @@ async def test_duplicate_refresh_preserves_server_id_alias(sessions, page, monke
         assert result["sold_out"] == 1
         room = (await db.scalars(select(Room))).one()
         assert room.status == "sold_out"
+
+
+@pytest.mark.parametrize("media", ["img_attributes", "img_layout", "img_natural", "background_inline", "background_class"])
+async def test_go_dau_hd_albums_import_both_posts_and_filter_system_screenshot(sessions, page, monkeypatch, media):
+    first = (
+        "178 Gò Dầu, Phường Tân Sơn Nhì, Quận Tân Phú, Thành phố Hồ Chí Minh\n"
+        "- thang máy cho nuôi thú\n"
+        "#3tr7 - sẵn máy lạnh cửa sổ trời thang máy\n"
+        "Điện: 3,500/kWh\nNước: 80,000/ng\nXe: 100,000/xe\n"
+        "Quản lý: 80,000/ph\nWifi: 50,000/ph"
+    )
+    second = "38 gò dầu\nđiện 3k8 nước 100 xe 100 dịch vụ 150\nchưa nội thất, có kệ bếp, gác"
+
+    def photo(name):
+        url = f"https://photo.zdn.vn/{name}.png"
+        if media == "img_attributes":
+            return f'<img width="80" height="80" src="{url}">'
+        if media == "img_layout":
+            return f'<img style="width:80px;height:80px" src="{url}">'
+        if media == "img_natural":
+            return f'<img class="natural-photo" data-url="{url}" src="{url}">'
+        if media == "background_class":
+            return f'<span class="image-box__image photo-{name}" style="display:inline-block;width:80px;height:80px"></span>'
+        return f'<div class="image-box__image" style="width:80px;height:80px;background-image:url(\'{url}\')"></div>'
+
+    styles = "<style>" + "".join(
+        f'.photo-{name}' + '{background-image:url("https://photo.zdn.vn/' + name + '.png")}'
+        for name in ["room1", "room2", "room3", "room4", "system"]
+    ) + "</style>"
+    album = (
+        '<div class="chat-item" data-qid="server-album@album-photos_Lan_group" id="album-photos">'
+        '<div data-component="message-content-view"><div class="photo-group">'
+        + "".join(photo(name) for name in ["system", "room1", "room2", "room3"])
+        + '</div></div></div>'
+    )
+    noise = "".join(
+        f'<div class="{kind}"><img width="80" height="80" src="https://photo.zdn.vn/{kind}.png">'
+        f'<div style="width:80px;height:80px;background-image:url(https://photo.zdn.vn/{kind}-bg.png)"></div></div>'
+        for kind in ["avatar", "zavatar", "sticker", "emoji", "reaction-summary", "video-message", "link-preview"]
+    )
+    await prepare_group(
+        page,
+        styles + message_html("caption1", '<div class="card--text" style="white-space:pre-wrap">' + first + '</div>')
+        + album
+        + message_html("separator", '<div class="card--text">🌻🌻🌻🌻🌻🌻🌻🌻🌻</div>')
+        + message_html("caption2", '<div class="card--text" style="white-space:pre-wrap">' + second + '</div>')
+        + '<div id="single-photo" data-component="message-content-view">' + photo("room4") + noise + '</div>'
+        + message_html("chatter", '<div class="card--text">Điện nước hôm nay tính thế nào chị?</div>'),
+    )
+    if media == "img_natural":
+        # A locally loaded 80x80 thumbnail has no width/height attributes or CSS sizing.
+        import base64
+
+        thumb = BytesIO()
+        Image.new("RGB", (80, 80), "gray").save(thumb, format="PNG")
+        await page.locator(".natural-photo").evaluate_all(
+            """async (images, data) => {
+                await Promise.all(images.map(img => new Promise(resolve => {
+                    img.dataset.original = img.dataset.url;
+                    img.onload = resolve;
+                    img.src = 'data:image/png;base64,' + data;
+                })));
+            }""",
+            base64.b64encode(thumb.getvalue()).decode(),
+        )
+    screenshot = Image.new("RGB", (600, 900), "white")
+    draw = ImageDraw.Draw(screenshot)
+    draw.rectangle((0, 0, 600, 80), fill="#0068ff")
+    for y in range(110, 850, 25):
+        draw.text((20, y), "nhatrovn Gia cho thue: 3,500,000 - Dien: 3500/kWh", fill="black")
+    system_bytes = BytesIO()
+    screenshot.save(system_bytes, format="PNG")
+    room_bytes = png()
+    received = []
+
+    async def get_image(url, *, timeout, max_redirects):
+        assert timeout == 20000 and max_redirects == 0
+        received.append(url)
+        raw = system_bytes.getvalue() if url.endswith("/system.png") else room_bytes
+        return SimpleNamespace(status=200, headers={}, body=AsyncMock(return_value=raw), dispose=AsyncMock())
+
+    monkeypatch.setattr(page.context.request, "get", get_image)
+    worker = ZaloGroupWorker(BrowserManager())
+    messages = await worker.read_messages(page)
+    assert [msg["msg_id"] for msg in messages] == [
+        "caption1", "album-photos", "separator", "caption2", "single-photo", "chatter",
+    ]
+    assert messages[1]["image_urls"] == [
+        "https://photo.zdn.vn/system.png", "https://photo.zdn.vn/room1.png",
+        "https://photo.zdn.vn/room2.png", "https://photo.zdn.vn/room3.png",
+    ]
+    assert messages[4]["image_urls"] == ["https://photo.zdn.vn/room4.png"]
+    async with sessions() as db:
+        cfg = await db.get(BotSettings, 1)
+        assert cfg is not None
+        cfg.auto_post_groups = False
+        group = {"name": "KHU SÀI GÒN", "url": "https://zalo.me/g/sg"}
+        result = await worker.import_messages(db, cfg, group, messages, page)
+        assert result["status"] == "ok"
+        assert result["imported"] == 2 and result["incomplete"] == 0 and result["errors"] == 0
+        assert result["filtered_images"] == 1
+        rooms = list(await db.scalars(select(Room).order_by(Room.id)))
+        assert [room.raw_caption for room in rooms] == [first, second]
+        assert [room.price_vnd for room in rooms] == [3_700_000, 0]
+        paths = [json.loads(room.image_paths_json) for room in rooms]
+        assert [len(items) for items in paths] == [3, 1]
+        for path in [path for items in paths for path in items]:
+            with Image.open(path) as image:
+                image.verify()
+        posts = list(await db.scalars(select(PostQueue).order_by(PostQueue.id)))
+        assert len(posts) == 2
+        assert [json.loads(post.image_paths_json) for post in posts] == paths
+        assert all(post.posted_at is None and post.status != "posted" for post in posts)
+        assert cfg.auto_post_groups is False
+        again = await worker.import_messages(db, cfg, group, messages, page)
+        assert again["duplicates"] == 2 and again["imported"] == 0
+        assert len(received) == 5
+    assert await page.locator("#richInput").inner_text() == ""
+
+
+async def test_album_backgrounds_exclude_quotes_hidden_small_and_unsupported_media(page):
+    await prepare_group(page, message_html("album", """
+        <div class="quote-message"><div style="width:80px;height:80px;background-image:url(https://photo.zdn.vn/quoted.png)"></div></div>
+        <div hidden><div style="width:80px;height:80px;background-image:url(https://photo.zdn.vn/hidden.png)"></div></div>
+        <div style="visibility:hidden;width:80px;height:80px;background-image:url(https://photo.zdn.vn/invisible.png)"></div>
+        <div style="width:63px;height:80px;background-image:url(https://photo.zdn.vn/small.png)"></div>
+        <div style="width:80px;height:80px;background-image:url(data:image/png;base64,abcd)"></div>
+        <div style="width:80px;height:80px;background-image:url(file:///secret.png)"></div>
+        <div style="width:80px;height:80px;background-image:url('blob:https://chat.zalo.me/room')"></div>
+        <img width="80" height="80" src="https://photo.zdn.vn/room.png">
+        <div style="width:80px;height:80px;background-image:url('https://photo.zdn.vn/room.png')"></div>
+    """))
+    messages = await ZaloGroupWorker(BrowserManager()).read_messages(page)
+    assert len(messages) == 1
+    assert set(messages[0]["image_urls"]) == {
+        "blob:https://chat.zalo.me/room", "https://photo.zdn.vn/room.png",
+    }
+    assert len(messages[0]["image_urls"]) == 2
+
+
+async def test_standalone_hd_album_rows_keep_qid_when_html_id_is_missing(page):
+    await prepare_group(page, """
+        <div class="chat-item" data-qid="server-album@client-album_Lan_group">
+          <div data-component="message-content-view">
+            <img width="64" height="64" src="https://photo.zdn.vn/album.png">
+          </div>
+        </div>
+        <div data-component="message-content-view" data-qid="server-single@client-single_Lan_group">
+          <div style="width:64px;height:64px;background-image:url(https://photo.zdn.vn/single.png)"></div>
+        </div>
+    """)
+    messages = await ZaloGroupWorker(BrowserManager())._collect_messages(page)
+    assert [msg["msg_id"] for msg in messages] == ["client-album", "client-single"]
+    assert [msg["image_urls"] for msg in messages] == [
+        ["https://photo.zdn.vn/album.png"], ["https://photo.zdn.vn/single.png"],
+    ]
+    assert "server-album" in messages[0]["msg_id_aliases"]
+    assert "server-single" in messages[1]["msg_id_aliases"]
+
+
+@pytest.mark.parametrize("host", ["photo.zdn.vn", "photo.zadn.vn", "media.zalo.me", "media.zaloapp.com"])
+async def test_image_download_accepts_zalo_cdns_without_following_redirects(monkeypatch, host):
+    raw = png()
+    response = SimpleNamespace(status=200, headers={}, body=AsyncMock(return_value=raw), dispose=AsyncMock())
+    get = AsyncMock(return_value=response)
+    page = SimpleNamespace(context=SimpleNamespace(request=SimpleNamespace(get=get)))
+    url = f"https://{host}/room.png"
+    worker = ZaloGroupWorker(BrowserManager())
+    assert await worker._read_image_bytes(page, url) == raw
+    get.assert_awaited_once_with(url, timeout=20000, max_redirects=0)
+    response.status = 302
+    with pytest.raises(ValueError, match="HTTP 302"):
+        await worker._read_image_bytes(page, url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://zdn.vn.evil.test/a.png", "https://evilzdn.vn/a.png",
+    "https://zdn.vn@127.0.0.1/a.png", "https://127.0.0.1/a.png",
+    "http://photo.zdn.vn/a.png", "blob:https://evil.test/a",
+])
+async def test_image_download_rejects_ssrf_before_request(url):
+    get = AsyncMock()
+    page = SimpleNamespace(context=SimpleNamespace(request=SimpleNamespace(get=get)))
+    with pytest.raises(ValueError, match="Zalo CDN"):
+        await ZaloGroupWorker(BrowserManager())._read_image_bytes(page, url)
+    get.assert_not_awaited()

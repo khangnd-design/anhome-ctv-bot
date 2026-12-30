@@ -147,7 +147,7 @@ nhatrovn:
 # Reaction/quote fallbacks remain configurable because no positive live sample was visible.
 zalo_source_groups:
   message_pane: '#messageView, #chatView, [data-zalo-messages]'
-  message_row: '[data-component="bubble-message"], [data-msg-id], [data-message-id], [id^="message-frame_"], .message-item, .chat-message'
+  message_row: '[data-component="bubble-message"], [data-msg-id], [data-message-id], [id^="message-frame_"], .message-item, .chat-message, .chat-item[data-qid], [data-component="message-content-view"]'
   message_text: '[data-component="message-text-content"], .card--text, .text-message__container, [data-message-text], .text'
   sender: '.message-sender-name, .sender-name, .message-sender, .card__sender'
   timestamp: '.message-send-time, .send-time, time'

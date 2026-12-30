@@ -38,11 +38,23 @@ def _valid_caption(text: str) -> bool:
     value = _normalized(text)
     if len(value) < 20:
         return False
+    if "?" in value and len(value) < 160:
+        return False
     low = strip_vn_accents(value)
     rental = bool(re.search(r"\b(?:phong|can ho|studio|cho thue|nha tro)\b", low))
     price = parse_group_price(value) > 0
-    address = bool(extract_address_line(text))
-    return (rental and (price or address)) or (price and address)
+    address = bool(extract_address_line(text)) or bool(
+        re.search(r"(?m)^\s*\d+[a-z]?(?:/\d+[a-z]?)*[ \t]+[a-z]+[ \t]+[a-z]+\b", strip_vn_accents(text))
+    )
+    if (rental and (price or address)) or (price and address):
+        return True
+    # Source captions can list only an address, utilities and furniture, without a rent price.
+    amenities = set(re.findall(
+        r"\b(?:dien(?! thoai)|nuoc|xe|dich vu|quan ly|wifi|noi that|ke bep|gac|"
+        r"may lanh|thang may|ban cong|cua so|thu cung|nuoi thu|wc rieng|gio giac)\b",
+        low,
+    ))
+    return len(amenities) >= 2 or (address and bool(amenities))
 
 
 @dataclass
