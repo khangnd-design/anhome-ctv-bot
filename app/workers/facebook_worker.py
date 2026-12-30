@@ -84,12 +84,26 @@ GROUP_URL = re.compile(
 )
 
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+
+
+def _normalize_reply_words(text: str) -> list[str]:
+    return _ZERO_WIDTH_RE.sub("", text or "").split()
+
+
 async def human_type(locator, text: str) -> None:
     await locator.click()
-    for chunk in text.split("\n"):
+    page = getattr(locator, "page", None)
+    chunks = text.split("\n")
+    for idx, chunk in enumerate(chunks):
+        if idx > 0:
+            await locator.press("Shift+Enter")
         if chunk:
-            await locator.type(chunk, delay=random.randint(8, 18))
-        await locator.press("Shift+Enter")
+            if page is not None and hasattr(page, "keyboard"):
+                await page.keyboard.insert_text(chunk)
+            else:
+                await locator.type(chunk, delay=random.randint(4, 10))
+    await asyncio.sleep(0.15)
 
 
 async def _find_matching_rooms(
@@ -547,19 +561,19 @@ class FacebookWorker:
             return True
         buttons = page.locator(s["settings_menu"])
         button = None
+        fallback_button = None
         for index in range(await buttons.count()):
             candidate = buttons.nth(index)
             box = await candidate.bounding_box()
-            if box and 0 <= box["x"] < 440 and 40 <= box["y"] < 160:
+            if not box or not (0 <= box["x"] < 440 and 0 <= box["y"] < 160):
+                continue
+            if box["y"] >= 40:
                 button = candidate
                 break
+            if fallback_button is None:
+                fallback_button = candidate
         if button is None:
-            for index in range(await buttons.count()):
-                candidate = buttons.nth(index)
-                box = await candidate.bounding_box()
-                if box and 0 <= box["x"] < 440 and 0 <= box["y"] < 160:
-                    button = candidate
-                    break
+            button = fallback_button
         if button is None:
             return None
         step = "button"
@@ -592,6 +606,11 @@ class FacebookWorker:
         tab = page.locator(s["requests_spam_tab" if is_spam else "requests_known_tab"]).first
         if not await tab.is_visible():
             return not is_spam  # The legacy Requests page defaults to You may know.
+        if (
+            (await tab.get_attribute("aria-selected")) == "true"
+            or (await tab.get_attribute("aria-pressed")) == "true"
+        ):
+            return True
         href = await tab.get_attribute("href")
         if href is not None:
             target = urljoin(page.url, href)
@@ -601,11 +620,17 @@ class FacebookWorker:
             if not MESSENGER_URL.fullmatch(target) or not re.fullmatch(path, urlsplit(target).path):
                 return False
         await tab.click(timeout=3000)
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(0.5)
         return True
 
     async def poll_messenger_inbox(
-        self, session: AsyncSession, llm: LLMService, trace: list[str] | None = None, *, dry_run: bool = False
+        self,
+        session: AsyncSession,
+        llm: LLMService,
+        trace: list[str] | None = None,
+        *,
+        dry_run: bool = False,
+        include_secondary: bool = True,
     ) -> int:
         """Scan unread and bounded recent/retry lists. Diagnostics never open a thread."""
 
@@ -622,22 +647,6 @@ class FacebookWorker:
                 return 0
             s = settings.load_selectors()["facebook_messenger"]
             requests_url = s["requests_url"]
-            folders = [
-                ("Chưa đọc", s["url"], False, False),
-                ("Tất cả", s["url"], False, False),
-                (
-                    "Tin nhắn đang chờ · Có thể bạn biết",
-                    requests_url,
-                    True,
-                    False,
-                ),
-                (
-                    "Tin nhắn đang chờ · Spam",
-                    s["filtered_requests_url"],
-                    True,
-                    True,
-                ),
-            ]
             seen = set()
             page = None
             requests_in_page = None
@@ -646,6 +655,23 @@ class FacebookWorker:
                     MessengerThreadScan.status == "pending_unreplied", MessengerThreadScan.attempts < 3,
                 ).order_by(MessengerThreadScan.updated_at).limit(15)
             ))
+            folders = [("Chưa đọc", s["url"], False, False)]
+            if include_secondary or any(not r.is_request for r in retries):
+                folders.append(("Tất cả", s["url"], False, False))
+            if include_secondary or any(r.is_request and not r.is_spam for r in retries):
+                folders.append((
+                    "Tin nhắn đang chờ · Có thể bạn biết",
+                    requests_url,
+                    True,
+                    False,
+                ))
+            if include_secondary or any(r.is_request and r.is_spam for r in retries):
+                folders.append((
+                    "Tin nhắn đang chờ · Spam",
+                    s["filtered_requests_url"],
+                    True,
+                    True,
+                ))
             try:
                 for folder, url, is_request, is_spam in folders:
                     is_all = folder == "Tất cả"
@@ -686,6 +712,17 @@ class FacebookWorker:
                             requests_url if is_spam else url,
                             channel=cfg.fb_browser_channel or "chrome",
                         )
+                        if not is_request and page is not None:
+                            req_tabs = page.locator(
+                                f"{s['requests_known_tab']}, {s['requests_spam_tab']}"
+                            )
+                            try:
+                                if await req_tabs.first.is_visible():
+                                    await page.goto(
+                                        url, wait_until="domcontentloaded", timeout=30000
+                                    )
+                            except PlaywrightError:
+                                pass
                     if page is None:
                         raise _StopMessenger("Không mở được trang Messenger. Đã dừng quét.")
                     await self._messenger_guard(session, cfg, page, s)
@@ -844,13 +881,33 @@ class FacebookWorker:
                                 "(links, href) => links.some(a => a.href === href && a.getClientRects().length)",
                                 entry["href"],
                             )
-                            if not entry.get("retry") or present:
+                            if entry.get("retry") and present:
+                                # On retry, preview text may have updated (e.g., unread label removed).
+                                # Click the matching thread link directly if same href and customer name.
+                                opened = await links.evaluate_all(
+                                    """(links, {href, name}) => {
+                                        const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+                                        for (const a of links) {
+                                            if (!visible(a) || a.href !== href) continue;
+                                            const title = a.querySelector('strong, [dir=auto]') || a;
+                                            const liveName = (title.innerText || '').trim().split('\\n')[0].trim();
+                                            if (liveName.toLowerCase() === (name || '').toLowerCase()) {
+                                                a.click();
+                                                return true;
+                                            }
+                                        }
+                                        return false;
+                                    }""",
+                                    {"href": entry["href"], "name": entry["name"]},
+                                )
+                            if not opened and (not entry.get("retry") or present):
                                 log("Bỏ qua danh sách vừa thay đổi.")
                                 continue
-                            # Only stored, validated Messenger URLs may bypass the list on retry.
-                            page = await self.manager.get_page(
-                                "facebook", entry["href"], channel=cfg.fb_browser_channel or "chrome",
-                            )
+                            if not opened:
+                                # Only stored, validated Messenger URLs may bypass the list on retry.
+                                page = await self.manager.get_page(
+                                    "facebook", entry["href"], channel=cfg.fb_browser_channel or "chrome",
+                                )
                         opened_count += 1
                         await self._messenger_guard(session, cfg, page, s)
                         try:
@@ -880,9 +937,12 @@ class FacebookWorker:
                                 recovery=is_all or (is_request and not entry.get("unread")),
                             )
                             await session.commit()
-                        except PlaywrightTimeout:
+                        except (PlaywrightTimeout, TimeoutError) as exc:
+                            await session.rollback()
                             await self._messenger_guard(session, cfg, page, s)
-                            log("Bỏ qua hội thoại chưa tải xong hoặc không thể xác nhận người nhận.")
+                            log(
+                                f"Bỏ qua hội thoại vì chờ quá lâu ({type(exc).__name__}: {exc})."
+                            )
             except _StopMessenger as exc:
                 log(str(exc))
             except ManualInterventionRequired as exc:
@@ -890,11 +950,12 @@ class FacebookWorker:
                 log("Muse cần xác minh thủ công.")
             except (PlaywrightError, OSError, RuntimeError, ValueError) as exc:
                 await session.rollback()
+                logger.warning("[Messenger] Dừng quét vì %s: %s", type(exc).__name__, exc)
                 log(f"Đã dừng quét Messenger vì lỗi {type(exc).__name__}.")
         return replied
 
     async def _verify_profile_non_friend(
-        self, session, cfg, page, s, profile_url: str, key: str
+        self, session, cfg, page, s, profile_url: str, key: str, expected_name: str = ""
     ) -> bool | None:
         identity = _facebook_profile_key(profile_url)
         if not identity or not hasattr(page, "context"):
@@ -916,19 +977,56 @@ class FacebookWorker:
                     session, "facebook", "needs_attention", "Facebook yêu cầu đăng nhập hoặc xác minh trang cá nhân."
                 )
                 return None
-            if _facebook_profile_key(probe.url) != identity:
+            loaded_key = _facebook_profile_key(probe.url)
+            if not loaded_key or (loaded_key != identity and not expected_name):
+                logger.info(
+                    "[Messenger] Bỏ qua trang cá nhân chuyển hướng không khớp (%s -> %s).",
+                    identity,
+                    probe.url,
+                )
                 return None
-            result = await probe.wait_for_function(READ_PROFILE_RELATIONSHIP, timeout=5000)
+            result = await probe.wait_for_function(
+                READ_PROFILE_RELATIONSHIP, arg=(loaded_key != identity), timeout=9000
+            )
             try:
-                relationship = await result.json_value()
+                probe_data = await result.json_value()
             finally:
                 await result.dispose()
+            relationship = probe_data.get("relationship") if isinstance(probe_data, dict) else probe_data
+            headings = (
+                [str(h).strip() for h in (probe_data.get("headings") or []) if str(h).strip()]
+                if isinstance(probe_data, dict)
+                else []
+            )
             # A redirect or checkpoint can occur while the profile controls load.
+            final_key = _facebook_profile_key(probe.url)
             if (
-                _facebook_profile_key(probe.url) != identity
+                not final_key
                 or await self.manager.detect_login_wall(probe, s["login_wall_indicators"])
             ):
                 return None
+            if final_key != identity:
+                # Facebook commonly redirects numeric UIDs (/6155...) to a vanity username (/name).
+                # Accept the redirect only when a visible profile heading matches the thread name.
+                exp = " ".join((expected_name or "").casefold().split())
+
+                def _matches_expected(candidate: str) -> bool:
+                    got = re.sub(
+                        r"\s*(?:tài khoản đã xác minh|verified account|verified)\s*$",
+                        "",
+                        " ".join(candidate.casefold().split()),
+                        flags=re.IGNORECASE,
+                    ).strip()
+                    return bool(exp and got) and (got == exp or got.startswith(f"{exp} ("))
+
+                if not any(_matches_expected(h) for h in headings):
+                    logger.info(
+                        "[Messenger] Không khớp tên trang cá nhân sau chuyển hướng (%r != %s, url=%s).",
+                        headings,
+                        expected_name,
+                        probe.url,
+                    )
+                    return None
             await self._messenger_guard(session, cfg, page, s)
             is_non_friend = relationship == "non_friend"
             if len(self._profile_relationship_cache) >= 256:
@@ -1014,7 +1112,9 @@ class FacebookWorker:
 
         if batch.get("needs_profile_check"):
             profile_url = batch["profile_url"]
-            is_non_friend = await self._verify_profile_non_friend(session, cfg, page, s, profile_url, key)
+            is_non_friend = await self._verify_profile_non_friend(
+                session, cfg, page, s, profile_url, key, expected_name=batch["name"]
+            )
             if is_non_friend is False:
                 if scan_state:
                     scan_state.status = "ignored"
@@ -1077,7 +1177,7 @@ class FacebookWorker:
         box = pane.locator(f":is({s['message_input']}):visible")
         box_count = await box.count()
         has_draft = await pane.locator(s["message_input"]).evaluate_all(
-            "boxes => boxes.some(el => (el.value || el.textContent || '').trim())"
+            "boxes => boxes.some(el => (el.value || el.textContent || '').replace(/[\\u200b\\u200c\\u200d\\ufeff]/g, '').trim())"
         )
         if box_count > 1 or has_draft:
             log("Không xác định được ô trả lời hoặc đang có bản nháp.")
@@ -1155,7 +1255,20 @@ class FacebookWorker:
             log("AI chưa có câu trả lời. Giữ hội thoại để thử lại.")
             return 0
         await self._messenger_guard(session, cfg, page, s)
-        if _thread_id(page.url) != key or await pane.evaluate(READ_THREAD, args) != batch:
+        current_batch = await pane.evaluate(READ_THREAD, args)
+        if _thread_id(page.url) != key or current_batch != batch:
+            if (
+                scan_state
+                and _thread_id(page.url) == key
+                and isinstance(current_batch, dict)
+                and "reason" not in current_batch
+                and not current_batch.get("needs_profile_check")
+                and current_batch.get("name") == batch.get("name")
+                and str(current_batch.get("text", "")).startswith(str(batch.get("text", "")))
+            ):
+                # Customer added a follow-up message while AI was generating; keep retry budget.
+                scan_state.attempts = max(0, scan_state.attempts - 1)
+                await session.commit()
             log("Hội thoại thay đổi trong lúc chờ AI. Đã dừng trả lời.")
             return 0
         if conv:
@@ -1200,26 +1313,55 @@ class FacebookWorker:
         await session.commit()
         replies = result.reply_messages[:1] if result.needs_human_handoff else result.reply_messages
         sent = 0
+
+        def _thread_still_safe_for_reply(live_batch: Any, sent_count: int) -> bool:
+            if live_batch == batch:
+                return True
+            # After reply #1 is sent, Facebook renders our outgoing bubble as the newest row,
+            # so READ_THREAD returns the outgoing reason while still rejecting friend/group/new-incoming.
+            if sent_count > 0 and live_batch == {
+                "reason": "tin cuối do mình gửi hoặc không rõ người gửi"
+            }:
+                return True
+            return False
+
         for reply in replies:
+            if sent > 0:
+                await asyncio.sleep(0.35)
             await self._messenger_guard(session, cfg, page, s)
             if (
                 _thread_id(page.url) != key
-                or await pane.evaluate(READ_THREAD, args) != batch
-                or (await box.inner_text()).strip()
+                or not _thread_still_safe_for_reply(await pane.evaluate(READ_THREAD, args), sent)
+                or bool(_normalize_reply_words(await box.inner_text()))
             ):
                 log("Đã dừng vì khung chat thay đổi hoặc có bản nháp.")
                 break
             await human_type(box, reply)
             await self._messenger_guard(session, cfg, page, s)
             await session.refresh(conv)
+            typed_text = await box.inner_text()
+            reply_words = _normalize_reply_words(reply)
+            typed_words = _normalize_reply_words(typed_text)
             if (
                 (conv.bot_paused and not result.needs_human_handoff)
                 or _thread_id(page.url) != key
-                or (
-                    await pane.evaluate(READ_THREAD, args) != batch
-                    or (await box.inner_text()).split() != reply.split()
-                )
+                or not _thread_still_safe_for_reply(await pane.evaluate(READ_THREAD, args), sent)
+                or typed_words != reply_words
             ):
+                # Clear our own unsent text so subsequent polls are not permanently blocked by has_draft.
+                norm_typed = " ".join(typed_words).casefold()
+                norm_reply = " ".join(reply_words).casefold()
+                if _thread_id(page.url) == key and norm_typed and (
+                    norm_reply.startswith(norm_typed)
+                    or typed_words == reply_words
+                    or set(typed_words).issubset(set(reply_words))
+                ):
+                    try:
+                        await box.click(timeout=1000)
+                        await page.keyboard.press("Control+A")
+                        await page.keyboard.press("Backspace")
+                    except PlaywrightError:
+                        pass
                 log("Đã dừng trước khi gửi vì hội thoại hoặc nội dung thay đổi.")
                 break
             if scan_state:

@@ -33,7 +33,11 @@ SCAN_THREADS = r"""
             clone.querySelectorAll(s.unread + ',' + s.read + ',time,button,[role=button]').forEach(el => el.remove());
             previewText = clone.textContent || '';
         }
-        previewText = previewText.replace(/\s+/g, ' ').trim();
+        previewText = previewText
+            .replace(/\s+/g, ' ')
+            .replace(/^(?:tin nhắn chưa đọc|unread message)\s*:\s*/iu, '')
+            .replace(/\s*[·•]\s*(?:vừa xong|just now|\d+\s*(?:giây|phút|giờ|ngày|tuần|tháng|năm|secs?|mins?|hrs?|[smhdwy]))$/iu, '')
+            .trim();
         if (/^(?:bạn|you)\s*:/iu.test(previewText)) continue;
         const bold = preview && visible(preview) && Number(getComputedStyle(preview).fontWeight) >= 700;
         const dot = !marked && !bold && Array.from(row.querySelectorAll(s.unread_dot)).some(el => {
@@ -208,18 +212,55 @@ READ_THREAD = r"""
 
 
 READ_PROFILE_RELATIONSHIP = r"""
-() => {
+(requireHeading = false) => {
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
     const mains = Array.from(document.querySelectorAll('main,[role=main]')).filter(visible);
     const root = mains.length === 1 ? mains[0] : document.body;
+    const excluded = 'nav,[role=navigation],article,[role=article],[role=dialog],[role=menu]';
     const labels = Array.from(root.querySelectorAll('button,[role=button]'))
-        .filter(el => visible(el) && !el.closest('nav,[role=navigation],article,[role=article],[role=dialog],[role=menu]'))
+        .filter(el => visible(el) && !el.closest(excluded))
         .flatMap(el => [el.getAttribute('aria-label') || '', ...(el.innerText || '').split('\n')])
         .map(text => text.trim()).filter(Boolean);
+    const headingSet = new Set();
+    const addHeading = raw => {
+        const line = (raw || '').trim().split('\n')[0].trim();
+        if (line && line.length <= 120 && !/^facebook$/i.test(line)) {
+            headingSet.add(line);
+        }
+    };
+    for (const el of document.querySelectorAll('h1, h2, [role="heading"]')) {
+        if (visible(el) && !el.closest(excluded)) {
+            addHeading(el.innerText);
+        }
+    }
+    for (const el of document.querySelectorAll('[dir="auto"]')) {
+        if (!visible(el) || el.closest(excluded)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top < 40 || rect.top > 480) continue;
+        if ((parseFloat(getComputedStyle(el).fontSize) || 0) >= 20) {
+            addHeading(el.innerText);
+        }
+    }
+    const titleHeading = (document.title || '')
+        .replace(/^\(\d+\)\s*/, '')
+        .replace(/\s*[|–-]\s*Facebook\s*$/i, '')
+        .trim();
+    addHeading(titleHeading);
+    const ogTitle = (document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '')
+        .replace(/\s*[|–-]\s*Facebook\s*$/i, '')
+        .trim();
+    addHeading(ogTitle);
+    const headings = Array.from(headingSet);
     // Read both accessible and visible labels. Friendship always takes priority.
-    if (labels.some(text => /^(?:bạn bè|friends|hủy kết bạn|unfriend)(?:$|[\s.,:(])/iu.test(text))) return 'friend';
-    if (labels.some(text => /^(?:nhắn tin|message|thêm bạn bè|add friend|theo dõi|follow)(?:$|[\s.,:(])/iu.test(text))) return 'non_friend';
-    return false;
+    let relationship = '';
+    if (labels.some(text => /^(?:bạn bè|friends|hủy kết bạn|unfriend)(?:$|[\s.,:(])/iu.test(text))) {
+        relationship = 'friend';
+    } else if (labels.some(text => /^(?:nhắn tin|message|thêm bạn bè|add friend|hủy lời mời|cancel request|theo dõi|follow)(?:$|[\s.,:(])/iu.test(text))) {
+        relationship = 'non_friend';
+    }
+    if (!relationship) return false;
+    if (requireHeading && headings.length === 0) return false;
+    return {relationship, headings};
 }
 """
 

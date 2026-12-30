@@ -55,6 +55,7 @@ from app.services.novnc_proxy import router as novnc_router
 from app.services.caption_processor import replace_contact_info
 from app.services.commission import calculate_anhome_commission
 from app.services.facebook_graph_api import extract_messenger_events, send_page_message
+from app.services.llm_provider import ManualInterventionRequired
 from app.services.golden_hours import format_golden_hours, next_golden_slot
 from app.services.group_router import (
     detect_source_zone,
@@ -72,6 +73,11 @@ from app.workers.nhatrovn_worker import format_guide_message_for_customer, recor
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "web" / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+if not logging.getLogger().handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
 logger = logging.getLogger(__name__)
 
 
@@ -761,7 +767,25 @@ async def receive_facebook_webhook(request: Request, db: AsyncSession = Depends(
             db.add(conv)
             await db.flush()
 
-        db.add(Message(conversation_id=conv.id, role="user", content=event.text))
+        fingerprint = f"fb_mid:{event.mid}" if event.mid else None
+        if fingerprint:
+            already = await db.scalar(
+                select(Message).where(
+                    Message.conversation_id == conv.id,
+                    Message.source_fingerprint == fingerprint,
+                ).limit(1)
+            )
+            if already is not None:
+                continue
+
+        db.add(
+            Message(
+                conversation_id=conv.id,
+                role="user",
+                content=event.text,
+                source_fingerprint=fingerprint,
+            )
+        )
         conv.last_message_at = datetime.now()
         await db.flush()
 
@@ -779,7 +803,15 @@ async def receive_facebook_webhook(request: Request, db: AsyncSession = Depends(
         history = [{"role": m.role, "content": m.content} for m in history_rows[-8:]]
         rooms = await _find_matching_rooms(db, query_text=event.text)
 
-        result = await llm.consult_customer(history, rooms, event.text)
+        try:
+            result = await llm.consult_customer(history, rooms, event.text)
+        except ManualInterventionRequired as exc:
+            await update_platform_status(db, "muse_web", "needs_attention", str(exc))
+            continue
+        except (TimeoutError, RuntimeError, OSError) as exc:
+            logger.warning("[Webhook] Muse consult failed (%s): %s", type(exc).__name__, exc)
+            await db.rollback()
+            continue
         if result.needs_human_handoff:
             conv.bot_paused = True
             conv.handoff_reason = result.handoff_reason or "AI yêu cầu người thật tiếp quản"

@@ -14,6 +14,7 @@ class MessengerIncomingEvent:
     sender_id: str
     recipient_id: str
     text: str
+    mid: str = ""
 
 
 def extract_messenger_events(payload: dict[str, Any]) -> list[MessengerIncomingEvent]:
@@ -31,12 +32,14 @@ def extract_messenger_events(payload: dict[str, Any]) -> list[MessengerIncomingE
             if message.get("is_echo"):
                 continue
             text = str(message.get("text", "")).strip()
+            mid = str(message.get("mid", "")).strip()
             if sender_id and text:
                 events.append(
                     MessengerIncomingEvent(
                         sender_id=sender_id,
                         recipient_id=recipient_id,
                         text=text,
+                        mid=mid,
                     )
                 )
     return events

@@ -6,6 +6,40 @@ from app.services.caption_processor import extract_phone_numbers
 from app.services.room_matcher import parse_budget_vnd, strip_vn_accents
 
 DEFAULT_RENTAL_TRIGGER_KEYWORDS = (
+    "hi",
+    "hello",
+    "alo",
+    "chào bạn",
+    "chào shop",
+    "chào anh",
+    "chào chị",
+    "chào em",
+    "shop ơi",
+    "ad ơi",
+    "anh ơi",
+    "chị ơi",
+    "em ơi",
+    "bạn ơi",
+    "xin tt",
+    "xin thông tin",
+    "xin info",
+    "thông tin",
+    "tư vấn",
+    "quan tâm",
+    "còn k",
+    "còn ạ",
+    "căn này",
+    "bài đăng",
+    "cho mình hỏi",
+    "cho em hỏi",
+    "hỏi chút",
+    "hỏi xíu",
+    "nhà trọ",
+    "ở ghép",
+    "ktx",
+    "ký túc xá",
+    "sleepbox",
+    "nguyên căn",
     "phòng",
     "trọ",
     "thuê",
@@ -133,6 +167,6 @@ def matches_rental_trigger(
     if any(f" {term} " in normalized for term in map(_words, custom_keywords or []) if term):
         return True
     # Folding Vietnamese diacritics also turns “đi ăn” into “Dĩ An”.
-    clean = re.sub(r"\b(?:đi ăn|gia đình|quan tâm|trò chơi|trò chuyện)\b", " ", text)
+    clean = re.sub(r"\b(?:đi ăn|gia đình|trò chơi|trò chuyện)\b", " ", text)
     normalized = f" {_words(clean)} "
     return any(f" {term} " in normalized for term in _DEFAULT_TERMS)

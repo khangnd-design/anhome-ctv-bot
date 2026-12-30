@@ -109,4 +109,84 @@ async def test_transient_status_and_broken_json_never_leak_to_customer():
 def test_is_transient_muse_status():
     assert is_transient_muse_status("Vẫn đang gửi") is True
     assert is_transient_muse_status("Đang suy nghĩ...") is True
+    assert is_transient_muse_status("00:15\nVẫn đang gửi...") is True
+    assert is_transient_muse_status("Đã gửi") is True
     assert is_transient_muse_status("Dạ phòng còn ạ") is False
+
+
+def test_muse_backends_share_browser_manager_lock():
+    from app.services.llm_provider import MuseWebBackend
+    from app.workers.browser_manager import BrowserManager, _same_app_destination
+
+    mgr = BrowserManager()
+    b1 = MuseWebBackend(mgr, "https://muse.ai", {})
+    b2 = MuseWebBackend(mgr, "https://muse.ai", {})
+    assert b1._lock is b2._lock is mgr.muse_lock
+
+    assert _same_app_destination("muse_web", "https://app.muse.ai/c/12345", "https://muse.ai") is True
+    assert _same_app_destination("muse_web", "https://other.invalid/", "https://muse.ai") is False
+    assert _same_app_destination(
+        "facebook",
+        "https://www.facebook.com/messages/e2ee/t/2344602112991829/",
+        "https://web.facebook.com/messages/t/",
+    ) is True
+    assert _same_app_destination(
+        "facebook",
+        "https://web.facebook.com/messages/requests/t/",
+        "https://web.facebook.com/messages/t/",
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_muse_web_backend_skips_timestamp_sibling_and_resets_chat():
+    from playwright.async_api import async_playwright
+
+    from app.services.llm_provider import MUSE_MAX_TURNS_PER_CHAT, MuseWebBackend
+    from app.workers.browser_manager import BrowserManager
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        try:
+            page = await browser.new_page(offline=True)
+            await page.set_content("""
+                <button aria-label="New chat" onclick="window.newChatClicks++;document.getElementById('chat').innerHTML='';">New chat</button>
+                <div id="chat"></div>
+                <textarea placeholder="Nhắn tin"></textarea>
+                <button type="submit">Gửi</button>
+                <script>
+                  window.newChatClicks = 0;
+                  const box = document.querySelector('textarea');
+                  const btn = document.querySelector('button[type=submit]');
+                  btn.onclick = () => {
+                    const txt = box.value;
+                    box.value = '';
+                    const chat = document.getElementById('chat');
+                    const userRow = document.createElement('div');
+                    userRow.innerHTML = '<div class="bubble"></div><span class="time">00:15</span><span class="st">Đã gửi</span>';
+                    userRow.querySelector('.bubble').textContent = txt;
+                    chat.appendChild(userRow);
+                    setTimeout(() => {
+                      const botRow = document.createElement('div');
+                      botRow.innerHTML = '<div class="reply">{"reply_messages": ["Dạ phòng còn ạ"]}</div><button>Sao chép</button>';
+                      chat.appendChild(botRow);
+                    }, 100);
+                  };
+                </script>
+            """)
+            mgr = BrowserManager()
+            mgr._pages["muse_web"] = page
+
+            async def fake_get_page(platform, url=None, **kwargs):
+                assert platform == "muse_web"
+                return page
+
+            mgr.get_page = fake_get_page
+            mgr.muse_turn_count = MUSE_MAX_TURNS_PER_CHAT
+            backend = MuseWebBackend(mgr, "https://muse.ai", {})
+            out = await backend.generate('Trả JSON {"reply_messages": []}', "Phòng còn không?")
+            assert '"reply_messages"' in out
+            assert "Dạ phòng còn ạ" in out
+            assert await page.evaluate("window.newChatClicks") == 1
+            assert mgr.muse_turn_count == 1
+        finally:
+            await browser.close()

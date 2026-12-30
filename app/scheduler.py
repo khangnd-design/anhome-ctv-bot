@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
+from time import monotonic
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from playwright.async_api import Error as PlaywrightError
@@ -45,6 +47,8 @@ class BotScheduler:
         self.zalo_worker = ZaloWorker(browser_manager)
         self.zalo_group_worker = ZaloGroupWorker(browser_manager)
         self.nhatrovn_worker = NhatrovnWorker(browser_manager)
+        self._last_fb_full_scan: float = 0.0
+        self._fb_full_scan_interval: float = 45.0
 
     def start(self) -> None:
         if self.scheduler.running:
@@ -53,7 +57,8 @@ class BotScheduler:
             self.job_publish_posts, "interval", minutes=5, id="publish_posts", max_instances=1
         )
         self.scheduler.add_job(
-            self.job_poll_messages, "interval", seconds=10, id="poll_messages", max_instances=1
+            self.job_poll_messages, "interval", seconds=10, id="poll_messages",
+            max_instances=1, coalesce=True,
         )
         self.scheduler.add_job(
             self.job_sync_and_followup, "interval", minutes=15, id="sync_followup", max_instances=1
@@ -110,20 +115,45 @@ class BotScheduler:
 
     async def job_poll_messages(self) -> None:
         async with AsyncSessionLocal() as session:
-            cfg = await session.get(BotSettings, 1)
+            cfg = await session.get(BotSettings, 1, populate_existing=True)
             if cfg is None or cfg.emergency_paused:
                 return
             llm = build_llm_service(cfg)
-            try:
-                await self.zalo_worker.poll_zalo_messages(session, llm)
-            except PlaywrightError as exc:
-                await session.rollback()
-                logger.warning("Zalo browser unavailable (%s)", type(exc).__name__)
-            await session.refresh(cfg)
-            if cfg.auto_reply_fb_messenger and not cfg.emergency_paused:
-                facebook = await session.get(PlatformStatus, "facebook", populate_existing=True)
-                if not facebook or facebook.status != "needs_attention":
-                    await self.fb_worker.poll_messenger_inbox(session, llm)
+
+        async def _poll_zalo() -> None:
+            async with AsyncSessionLocal() as zalo_session:
+                try:
+                    await self.zalo_worker.poll_zalo_messages(zalo_session, llm)
+                except (PlaywrightError, TimeoutError, OSError, RuntimeError) as exc:
+                    await zalo_session.rollback()
+                    logger.warning("Zalo poll unavailable (%s): %s", type(exc).__name__, exc)
+
+        async def _poll_facebook() -> None:
+            async with AsyncSessionLocal() as fb_session:
+                fb_cfg = await fb_session.get(BotSettings, 1, populate_existing=True)
+                if not fb_cfg or not fb_cfg.auto_reply_fb_messenger or fb_cfg.emergency_paused:
+                    return
+                facebook = await fb_session.get(PlatformStatus, "facebook", populate_existing=True)
+                if facebook and facebook.status == "needs_attention":
+                    return
+                now = monotonic()
+                do_full_scan = (
+                    self._last_fb_full_scan == 0.0
+                    or (now - self._last_fb_full_scan) >= self._fb_full_scan_interval
+                )
+                try:
+                    if do_full_scan:
+                        await self.fb_worker.poll_messenger_inbox(fb_session, llm)
+                        self._last_fb_full_scan = monotonic()
+                    else:
+                        await self.fb_worker.poll_messenger_inbox(
+                            fb_session, llm, include_secondary=False
+                        )
+                except (PlaywrightError, TimeoutError, OSError, RuntimeError) as exc:
+                    await fb_session.rollback()
+                    logger.warning("Facebook poll unavailable (%s): %s", type(exc).__name__, exc)
+
+        await asyncio.gather(_poll_zalo(), _poll_facebook())
 
     async def job_sync_and_followup(self) -> None:
         async with AsyncSessionLocal() as session:

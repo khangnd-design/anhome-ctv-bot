@@ -11,10 +11,10 @@ muse_web:
     - "iframe[src*='captcha']"
     - "text=Verify you are human"
   input_box: "textarea[placeholder*='Nhắn tin'], div[contenteditable='true'][role='textbox'], textarea, div[contenteditable='true']"
-  send_button: "button[type='submit'], button[aria-label*='Send'], button[aria-label*='Gửi']"
+  send_button: "button[type='submit'], button[aria-label*='Send' i], button[aria-label*='Gửi' i], button[title*='Gửi' i], button[title*='Send' i]"
   assistant_message: "[data-testid='assistant-message'], .markdown, div[dir='auto']"
-  streaming_indicator: "button[aria-label*='Stop'], [data-testid='stop-button']"
-  new_chat_button: "a[aria-label*='New'], button[aria-label*='New chat']"
+  streaming_indicator: "button[aria-label*='Stop' i], button[aria-label*='Dừng' i], button:has-text('Dừng'), [data-testid='stop-button'], [aria-busy='true']"
+  new_chat_button: "a[aria-label*='New' i], button[aria-label*='New chat' i], button[aria-label*='Cuộc trò chuyện mới' i], a[aria-label*='Cuộc trò chuyện mới' i], button:has-text('Cuộc trò chuyện mới'), a:has-text('Cuộc trò chuyện mới'), button:has-text('New chat'), a:has-text('New chat')"
 
 facebook_group:
   login_wall_indicators:

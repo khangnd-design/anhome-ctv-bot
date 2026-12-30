@@ -72,7 +72,8 @@ async def test_facebook_official_webhook_and_safe_manual_post(tmp_path):
                                 "sender": {"id": "PSID_999888"},
                                 "recipient": {"id": "PAGE_111"},
                                 "message": {
-                                    "text": "Chào shop, mình muốn xem phòng Quận 7 lúc 15h chiều nay, sdt 0933444555"
+                                    "mid": "m_TEST_DEDUP_1",
+                                    "text": "Chào shop, mình muốn xem phòng Quận 7 lúc 15h chiều nay, sdt 0933444555",
                                 },
                             }
                         ]
@@ -86,6 +87,10 @@ async def test_facebook_official_webhook_and_safe_manual_post(tmp_path):
                 resp = await client.post("/webhook/facebook", json=webhook_payload)
                 assert resp.status_code == 200
                 assert resp.json() == {"status": "ok", "processed": 1}
+                # Duplicate Meta webhook retry with same mid must be ignored.
+                dup_resp = await client.post("/webhook/facebook", json=webhook_payload)
+                assert dup_resp.status_code == 200
+                assert dup_resp.json() == {"status": "ok", "processed": 0}
                 mock_send.assert_awaited_once_with(
                     "EAAG_TEST_TOKEN",
                     "PSID_999888",

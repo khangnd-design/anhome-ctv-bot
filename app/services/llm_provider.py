@@ -2,16 +2,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any, Protocol
 
 import httpx
 
 from app.services.caption_processor import extract_phone_numbers, replace_contact_info, replace_contact_phone
+
+logger = logging.getLogger(__name__)
+
+_MUSE_FALLBACK_LOCK = asyncio.Lock()
+_MUSE_FALLBACK_STATE: dict[str, Any] = {"turns": 0, "needs_reset": False}
+MUSE_MAX_TURNS_PER_CHAT = 6
+MUSE_TIMEOUT_SECONDS = 55.0
+MUSE_POLL_INTERVAL_SECONDS = 0.4
+MUSE_SEND_CONFIRM_SECONDS = 3.0
+MUSE_NOT_FOUND_ABORT_SECONDS = 14.0
 
 
 class ManualInterventionRequired(RuntimeError):
@@ -54,24 +66,56 @@ class ConsultationResult:
 TRANSIENT_MUSE_STATUSES = (
     "vẫn đang gửi",
     "đang gửi",
+    "đã gửi",
+    "đã xem",
+    "đang nhập",
     "đang suy nghĩ",
     "đang trả lời",
     "đang tải",
+    "đang xử lý",
     "sending",
+    "sent",
+    "delivered",
+    "seen",
     "thinking",
     "generating",
+    "loading",
+    "typing",
     "...",
     "…",
 )
 
+_PURE_TIMESTAMP_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?$", re.IGNORECASE)
+_TRANSIENT_PREFIXES = (
+    "vẫn đang gửi",
+    "đang gửi",
+    "đang suy nghĩ",
+    "đang trả lời",
+    "đang tải",
+    "đang nhập",
+    "đang xử lý",
+    "sending",
+    "thinking",
+    "generating",
+    "loading",
+    "typing",
+)
+_TRANSIENT_EXACT = {s.rstrip(".…") for s in TRANSIENT_MUSE_STATUSES}
+
 
 def is_transient_muse_status(text: str) -> bool:
-    cleaned = (text or "").strip().lower().rstrip(".…")
-    if not cleaned:
+    lines = [line.strip().lower().rstrip(".…") for line in (text or "").splitlines() if line.strip()]
+    if not lines:
         return True
-    return cleaned in TRANSIENT_MUSE_STATUSES or any(
-        cleaned == s.rstrip(".…") for s in TRANSIENT_MUSE_STATUSES
-    )
+    for cleaned in lines:
+        if _PURE_TIMESTAMP_RE.match(cleaned):
+            continue
+        if cleaned in _TRANSIENT_EXACT:
+            continue
+        if any(cleaned.startswith(prefix) for prefix in _TRANSIENT_PREFIXES):
+            continue
+        return False
+    return True
 
 
 def looks_like_json_leak(text: str) -> bool:
@@ -129,7 +173,8 @@ def _extract_json_block(raw_text: str) -> dict[str, Any] | None:
 class MuseWebBackend:
     """Uses a logged-in Muse Web UI tab via Playwright Persistent Profile.
 
-    Serializes prompts with an asyncio.Lock so concurrent chats never collide.
+    Serializes prompts with a shared asyncio.Lock so concurrent chats never collide.
+    Periodically resets to a fresh chat so context/DOM bloat never degrades latency.
     Never attempts to solve or bypass CAPTCHA/login walls; pauses and raises
     ManualInterventionRequired instead.
     """
@@ -138,7 +183,112 @@ class MuseWebBackend:
         self.browser_manager = browser_manager
         self.muse_url = muse_url
         self.selectors = selectors
-        self._lock = asyncio.Lock()
+        shared_lock = getattr(browser_manager, "muse_lock", None)
+        self._lock = shared_lock if isinstance(shared_lock, asyncio.Lock) else _MUSE_FALLBACK_LOCK
+
+    def _get_turns(self) -> int:
+        if hasattr(self.browser_manager, "muse_turn_count"):
+            return int(getattr(self.browser_manager, "muse_turn_count") or 0)
+        return int(_MUSE_FALLBACK_STATE["turns"])
+
+    def _set_turns(self, value: int) -> None:
+        if hasattr(self.browser_manager, "muse_turn_count"):
+            setattr(self.browser_manager, "muse_turn_count", value)
+        else:
+            _MUSE_FALLBACK_STATE["turns"] = value
+
+    def _get_needs_reset(self) -> bool:
+        if hasattr(self.browser_manager, "muse_needs_reset"):
+            return bool(getattr(self.browser_manager, "muse_needs_reset"))
+        return bool(_MUSE_FALLBACK_STATE["needs_reset"])
+
+    def _set_needs_reset(self, value: bool) -> None:
+        if hasattr(self.browser_manager, "muse_needs_reset"):
+            setattr(self.browser_manager, "muse_needs_reset", value)
+        else:
+            _MUSE_FALLBACK_STATE["needs_reset"] = value
+
+    async def _reset_chat_if_needed(self, page: Any, input_selector: str) -> None:
+        turns = self._get_turns()
+        needs_reset = self._get_needs_reset()
+        if not needs_reset and turns < MUSE_MAX_TURNS_PER_CHAT:
+            return
+        new_chat_selector = self.selectors.get(
+            "new_chat_button",
+            "a[aria-label*='New' i], button[aria-label*='New chat' i], "
+            "button[aria-label*='Cuộc trò chuyện mới' i], a[aria-label*='Cuộc trò chuyện mới' i], "
+            "button:has-text('Cuộc trò chuyện mới'), a:has-text('Cuộc trò chuyện mới'), "
+            "button:has-text('New chat'), a:has-text('New chat')",
+        )
+        reset_done = False
+        try:
+            new_btn = page.locator(new_chat_selector).first
+            if await new_btn.is_visible(timeout=800):
+                await new_btn.click(timeout=2500)
+                await asyncio.sleep(0.5)
+                reset_done = True
+        except Exception:
+            reset_done = False
+
+        if not reset_done and (needs_reset or turns >= MUSE_MAX_TURNS_PER_CHAT * 2):
+            try:
+                await page.goto(self.muse_url, wait_until="domcontentloaded", timeout=20000)
+                await asyncio.sleep(0.6)
+                reset_done = True
+            except Exception as exc:
+                logger.warning("[Muse] Không thể làm mới trang Muse (%s)", type(exc).__name__)
+
+        if reset_done:
+            self._set_turns(0)
+            self._set_needs_reset(False)
+            try:
+                await page.locator(input_selector).first.wait_for(state="visible", timeout=5000)
+            except Exception:
+                pass
+
+    async def _stop_stale_stream(self, page: Any, streaming_selector: str) -> None:
+        try:
+            stop_loc = page.locator(streaming_selector).first
+            if not await stop_loc.is_visible(timeout=250):
+                return
+            try:
+                await stop_loc.click(timeout=1000)
+            except Exception:
+                pass
+            for _ in range(5):
+                await asyncio.sleep(0.3)
+                if not await stop_loc.is_visible(timeout=200):
+                    break
+        except Exception:
+            pass
+
+    async def _box_contains_marker(self, box: Any, marker: str) -> bool:
+        try:
+            val = await box.input_value(timeout=300)
+            if marker in (val or ""):
+                return True
+        except Exception:
+            pass
+        try:
+            txt = await box.inner_text(timeout=300)
+            if marker in (txt or ""):
+                return True
+        except Exception:
+            pass
+        return False
+
+    async def _trigger_send(self, page: Any, box: Any, send_selector: str) -> None:
+        try:
+            send_btn = page.locator(send_selector).first
+            if await send_btn.is_visible(timeout=600) and await send_btn.is_enabled(timeout=600):
+                await send_btn.click(timeout=2000)
+                return
+        except Exception:
+            pass
+        try:
+            await box.press("Enter")
+        except Exception:
+            await page.keyboard.press("Enter")
 
     async def generate(
         self, system_prompt: str, user_prompt: str, image_paths: list[str] | None = None
@@ -146,8 +296,11 @@ class MuseWebBackend:
         async with self._lock:
             page = await self.browser_manager.get_page("muse_web", self.muse_url)
             input_selector = self.selectors.get(
-                "input_box", "textarea[placeholder*='Nhắn tin'], textarea, div[contenteditable='true'][role='textbox']"
+                "input_box",
+                "textarea[placeholder*='Nhắn tin'], div[contenteditable='true'][role='textbox'], textarea, div[contenteditable='true']",
             )
+            await self._reset_chat_if_needed(page, input_selector)
+
             box = page.locator(input_selector).first
             chat_ready = False
             try:
@@ -168,6 +321,7 @@ class MuseWebBackend:
                         raise
                     except Exception:
                         continue
+                self._set_needs_reset(True)
                 raise RuntimeError(
                     "Không tìm thấy ô nhập chat trên Muse Web. Kiểm tra selector `muse_web.input_box` trong config/selectors.yaml."
                 )
@@ -181,11 +335,15 @@ class MuseWebBackend:
             )
 
             send_selector = self.selectors.get(
-                "send_button", "button[type='submit'], button[aria-label*='Send']"
+                "send_button",
+                "button[type='submit'], button[aria-label*='Send' i], button[aria-label*='Gửi' i]",
             )
             streaming_selector = self.selectors.get(
-                "streaming_indicator", "button[aria-label*='Stop']"
+                "streaming_indicator",
+                "button[aria-label*='Stop' i], button[aria-label*='Dừng' i], button:has-text('Dừng'), [data-testid='stop-button'], [aria-busy='true']",
             )
+
+            await self._stop_stale_stream(page, streaming_selector)
 
             if image_paths:
                 valid_paths = [str(p) for p in image_paths if Path(p).exists()]
@@ -193,73 +351,144 @@ class MuseWebBackend:
                     try:
                         file_input = page.locator("input[type='file']").first
                         await file_input.set_input_files(valid_paths)
-                        await asyncio.sleep(1.0)
+                        await asyncio.sleep(0.8)
                     except Exception:
                         pass
 
             await box.click()
-            await box.fill(combined_prompt)
+            try:
+                await box.fill("")
+            except Exception:
+                try:
+                    await page.keyboard.press("Control+A")
+                    await page.keyboard.press("Backspace")
+                except Exception:
+                    pass
 
-            send_btn = page.locator(send_selector).first
-            if await send_btn.is_visible(timeout=800):
-                await send_btn.click()
-            else:
-                await page.keyboard.press("Enter")
+            filled = False
+            try:
+                await box.fill(combined_prompt)
+                filled = await self._box_contains_marker(box, req_tag)
+            except Exception:
+                filled = False
+            if not filled:
+                await box.click()
+                await page.keyboard.insert_text(combined_prompt)
+
+            await self._trigger_send(page, box, send_selector)
 
             # Read assistant bubble(s) rendered right after our sent message containing req_tag.
-            # Works regardless of obfuscated CSS class names on muse.ai.
-            extract_reply_js = """
+            # Skips text inside input boxes and skips timestamp/button/status chrome siblings so
+            # we reliably walk up to the sibling assistant message container.
+            extract_reply_js = r"""
             (marker) => {
+                const isEditor = el => !!(
+                    el && (
+                        (el.matches && el.matches("textarea, input, [contenteditable='true'], script, style, noscript")) ||
+                        (el.closest && el.closest("textarea, input, [contenteditable='true'], script, style, noscript"))
+                    )
+                );
                 const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
                 let matchEl = null;
                 let node;
                 while ((node = walker.nextNode())) {
                     if (node.nodeValue && node.nodeValue.includes(marker)) {
-                        matchEl = node.parentElement;
+                        const parent = node.parentElement;
+                        if (parent && !isEditor(parent)) {
+                            matchEl = parent;
+                        }
                     }
                 }
-                if (!matchEl) return "";
+                if (!matchEl) return {found: false, text: ""};
 
+                const uiChromeLine = /^(?:\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?|sao chép|copy|copied|đã sao chép|chỉnh sửa|edit|thử lại|retry|regenerate|tạo lại|đã gửi|vẫn đang gửi|đang gửi|đã xem|sent|delivered|seen|like|dislike|thích|không thích)$/i;
+                const cleanText = raw => {
+                    const lines = (raw || "").split("\n").map(l => l.trim()).filter(Boolean);
+                    while (lines.length && uiChromeLine.test(lines[lines.length - 1])) {
+                        lines.pop();
+                    }
+                    while (lines.length && uiChromeLine.test(lines[0])) {
+                        lines.shift();
+                    }
+                    return lines.join("\n").trim();
+                };
+
+                let fallbackText = "";
                 let curr = matchEl;
-                for (let depth = 0; depth < 10 && curr && curr !== document.body; depth++) {
+                for (let depth = 0; depth < 12 && curr && curr !== document.body; depth++) {
                     const texts = [];
                     let sib = curr.nextElementSibling;
                     while (sib) {
-                        if (sib.querySelector && sib.querySelector("textarea, [contenteditable='true']")) {
+                        if (
+                            (sib.matches && sib.matches("textarea, [contenteditable='true']")) ||
+                            (sib.querySelector && sib.querySelector("textarea, [contenteditable='true']"))
+                        ) {
                             break;
                         }
-                        const t = (sib.innerText || "").trim();
-                        if (t && !t.includes(marker)) {
-                            texts.push(t);
+                        if (!sib.matches || !sib.matches("button, [role='button'], svg")) {
+                            const raw = (sib.innerText || "").trim();
+                            if (raw && !raw.includes(marker)) {
+                                const cleaned = cleanText(raw);
+                                if (cleaned) {
+                                    texts.push(cleaned);
+                                } else if (!fallbackText) {
+                                    fallbackText = raw;
+                                }
+                            }
                         }
                         sib = sib.nextElementSibling;
                     }
-                    const joined = texts.join("\\n").trim();
+                    const joined = texts.join("\n").trim();
                     if (joined.length > 0) {
-                        return joined;
+                        return {found: true, text: joined};
                     }
                     curr = curr.parentElement;
                 }
-                return "";
+                return {found: true, text: fallbackText};
             }
             """
 
             expects_json = any(
                 k in system_prompt for k in ('"reply_messages"', '"spun_caption"', '"message"')
             )
+            start = monotonic()
+            deadline = start + MUSE_TIMEOUT_SECONDS
+            resent = False
             last_text = ""
             stable_ticks = 0
-            for _ in range(45):
-                await asyncio.sleep(1.0)
+
+            while monotonic() < deadline:
+                await asyncio.sleep(MUSE_POLL_INTERVAL_SECONDS)
+                elapsed = monotonic() - start
+
                 is_streaming = False
                 try:
                     is_streaming = await page.locator(streaming_selector).first.is_visible(
-                        timeout=250
+                        timeout=150
                     )
                 except Exception:
                     is_streaming = False
 
-                current_text = (await page.evaluate(extract_reply_js, req_tag) or "").strip()
+                extracted = await page.evaluate(extract_reply_js, req_tag)
+                if isinstance(extracted, dict):
+                    found_marker = bool(extracted.get("found"))
+                    current_text = str(extracted.get("text") or "").strip()
+                else:
+                    found_marker = bool(extracted)
+                    current_text = str(extracted or "").strip()
+
+                if not found_marker:
+                    if not resent and elapsed >= MUSE_SEND_CONFIRM_SECONDS:
+                        if await self._box_contains_marker(box, req_tag):
+                            await self._trigger_send(page, box, send_selector)
+                            resent = True
+                    if elapsed >= MUSE_NOT_FOUND_ABORT_SECONDS and not is_streaming:
+                        self._set_needs_reset(True)
+                        raise TimeoutError(
+                            "Muse Web không nhận tin nhắn sau khi gửi (không thấy marker trong khung chat)."
+                        )
+                    continue
+
                 if not current_text or is_transient_muse_status(current_text):
                     continue
 
@@ -267,19 +496,35 @@ class MuseWebBackend:
                     if current_text == last_text:
                         stable_ticks += 1
                         if expects_json:
-                            if _extract_json_block(current_text) is not None and stable_ticks >= 1:
+                            if _extract_json_block(current_text) is not None and stable_ticks >= 2:
+                                self._set_turns(self._get_turns() + 1)
                                 return current_text
-                            if stable_ticks >= 4:
+                            # Incomplete JSON still streaming/stalled: wait longer before giving up.
+                            looks_incomplete_json = (
+                                "{" in current_text or "```json" in current_text.lower()
+                            )
+                            needed_ticks = 12 if looks_incomplete_json else 5
+                            if stable_ticks >= needed_ticks:
+                                self._set_turns(self._get_turns() + 1)
                                 return current_text
-                        elif stable_ticks >= 1:
+                        elif stable_ticks >= 2:
+                            self._set_turns(self._get_turns() + 1)
                             return current_text
                     else:
                         last_text = current_text
                         stable_ticks = 0
+                else:
+                    if current_text != last_text:
+                        last_text = current_text
+                        stable_ticks = 0
 
             if last_text and not is_transient_muse_status(last_text):
+                self._set_turns(self._get_turns() + 1)
                 return last_text
-            raise TimeoutError("Muse Web không phản hồi trong thời gian chờ (45s).")
+            self._set_needs_reset(True)
+            raise TimeoutError(
+                f"Muse Web không phản hồi trong thời gian chờ ({int(MUSE_TIMEOUT_SECONDS)}s)."
+            )
 
 
 class OllamaBackend:
@@ -410,6 +655,7 @@ class LLMService:
             f"({today_str}) để điền vào extracted_viewing_date. Nếu khách chỉ mới cho giờ mà chưa nói ngày (hoặc chỉ nói ngày chưa nói giờ), hãy hỏi xác nhận nhẹ phần còn thiếu.\n"
             "CHỐNG LẶP LẠI: KHÔNG ĐƯỢC lặp lại câu 'bạn dẫn miễn phí / chưa ưng xem căn khác' nếu trong LỊCH SỬ CHAT GẦN ĐÂY bạn đã từng nói rồi. "
             "Nếu khách đã cung cấp SĐT hoặc ngày/giờ đi xem trong lịch sử, KHÔNG hỏi lại phần đã có; chỉ xác nhận ngắn gọn. "
+            "KHI KHÁCH CHỈ CHÀO HOẶC NHẮN CHUNG CHUNG (như 'hi', 'hello', 'chào bạn', 'xin tt', 'tư vấn', 'quan tâm'): chào ngắn gọn thân thiện và hỏi khách đang tìm phòng khu vực nào, tầm giá bao nhiêu, ở mấy người/mấy xe và khi nào tiện qua xem. "
             "Nếu khách nhắn ngắn hoặc trêu ngoài lề (ví dụ 'lẹ', 'code web'), đáp lại ngắn 1 câu vui vẻ đúng vai CTV phòng trọ.\n"
             "VỚI CÂU HỎI THÔNG THƯỜNG (như phòng còn không, điện nước, chỗ để xe, giờ giấc, gần khu vực nào): "
             "LUÔN trả lời tự nhiên với needs_human_handoff=false. Dùng thông tin từ kho phòng nếu có; nếu chi tiết phụ như điện/nước chưa ghi rõ trong kho, "

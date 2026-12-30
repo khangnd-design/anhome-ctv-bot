@@ -77,6 +77,13 @@ async def page():
         "Ninh Kieu",
         "thuê căn hộ",
         "xem phong",
+        "hi",
+        "chào bạn",
+        "chào shop",
+        "cho mình xin tt",
+        "tư vấn giúp mình",
+        "mình quan tâm ạ",
+        "còn k ạ",
     ],
 )
 def test_both_channels_recognize_rental_intent(question):
@@ -86,7 +93,7 @@ def test_both_channels_recognize_rental_intent(question):
 
 @pytest.mark.parametrize(
     "chat",
-    ["ăn cơm chưa bro", "ok nha", "chào bạn", "ok bro", "cho mình xin ảnh", "", "android", "gia đình đi ăn"],
+    ["ăn cơm chưa bro", "ok nha", "ok bro", "cho mình xin ảnh", "", "android", "gia đình đi ăn"],
 )
 def test_personal_chat_does_not_trigger(chat):
     assert not matches_rental_trigger(chat, is_non_friend=True)
@@ -100,7 +107,7 @@ def test_trigger_config_and_customer_exceptions():
     assert not matches("", has_incoming_image=True)
     assert matches("hoa mai", custom_keywords=["  Hòa Mai "])
     assert not matches("ok nha", custom_keywords=[" ", "ok n"])
-    assert matches("chào bạn", trigger_enabled=False)
+    assert matches("ok bro", trigger_enabled=False)
     assert not matches("", trigger_enabled=False)
 
 
@@ -1803,3 +1810,114 @@ async def test_e2ee_read_all_poll_recovers_customer_and_deduplicates(e2ee_chat, 
     assert profile['visits'] == [PROFILE_URL]
     assert inbox.events.count('send '+key+' Dạ còn ạ') == 1
     assert ARCHIVED not in inbox.visits
+
+
+async def test_messenger_sends_multiple_replies_even_after_outgoing_bubble_renders(inbox, sessions):
+    inbox.folders[CHATS] = thread(301, bubble("phòng trọ còn không?", mid="m-301"))
+    original_get_page = inbox.get_page
+
+    async def get_page_with_live_echo(*args, **kwargs):
+        page = await original_get_page(*args, **kwargs)
+        await page.evaluate("""() => {
+            document.addEventListener('keydown', e => {
+                if (e.key === 'Enter' && !e.shiftKey && e.target.matches('[role=textbox]')) {
+                    const grid = document.querySelector('main [role=grid]');
+                    if (grid) {
+                        const row = document.createElement('div');
+                        row.setAttribute('role', 'row');
+                        row.dataset.direction = 'outgoing';
+                        row.innerHTML = '<div dir="auto">' + e.target.innerText.trim() + '</div>';
+                        grid.appendChild(row);
+                    }
+                }
+            }, true);
+        }""")
+        return page
+
+    inbox.get_page = get_page_with_live_echo
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(
+        reply_messages=["Dạ chào anh/chị ạ", "Anh/chị cho em xin SĐT để hỗ trợ xem phòng nhé"]
+    )
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+        sent_msgs = list(await db.scalars(select(Message.content).where(Message.role == "assistant").order_by(Message.id)))
+        assert sent_msgs == [
+            "Dạ chào anh/chị ạ",
+            "Anh/chị cho em xin SĐT để hỗ trợ xem phòng nhé",
+        ]
+    assert [e for e in inbox.events if e.startswith("send")] == [
+        "send 301 Dạ chào anh/chị ạ",
+        "send 301 Anh/chị cho em xin SĐT để hỗ trợ xem phòng nhé",
+    ]
+
+
+async def test_messenger_timeout_on_one_thread_continues_to_next_and_fast_poll_skips_secondary(inbox, sessions):
+    inbox.folders[CHATS] = thread(310, bubble("phòng quận 7 còn ko?")) + thread(311, bubble("phòng thủ đức còn ko?"))
+    inbox.folders[REQUESTS] = thread(312, bubble("giá phòng trọ"), "<button>Chấp nhận</button>", unread="")
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.side_effect = [
+        TimeoutError("Muse Web không phản hồi"),
+        ConsultationResult(reply_messages=["Dạ còn ạ"]),
+    ]
+    async with sessions() as db:
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm, include_secondary=False) == 1
+    assert [e for e in inbox.events if e.startswith("send")] == ["send 311 Dạ còn ạ"]
+    assert REQUESTS not in inbox.visits and FILTERED not in inbox.visits
+
+
+@pytest.mark.parametrize("heading,expected_replied,mode", [
+    (E2EE_NAME, 1, "main"),
+    (E2EE_NAME, 1, "outside_main_verified"),
+    (E2EE_NAME, 1, "comet_span_dir_auto"),
+    ("Người Khác", 0, "main"),
+])
+async def test_e2ee_profile_vanity_redirect_verifies_heading(
+    e2ee_chat, sessions, heading, expected_replied, mode
+):
+    inbox, _, _, profile = e2ee_chat
+    if mode == "outside_main_verified":
+        profile["html"] = (
+            f"<title>Facebook</title>"
+            f'<script>history.replaceState({{}}, "", "/tran.thanh.dat.demo");</script>'
+            f"<header><h1>Thông báo</h1><h1>{heading} Tài khoản đã xác minh</h1></header>"
+            f"<main><button>Thêm bạn bè</button><button>Nhắn tin</button></main>"
+        )
+    elif mode == "comet_span_dir_auto":
+        profile["html"] = (
+            f"<title>Facebook</title>"
+            f'<script>history.replaceState({{}}, "", "/tran.thanh.dat.demo");</script>'
+            f'<div style="margin-top:80px"><span dir="auto" style="font-size:32px">{heading}</span></div>'
+            f"<main><button>Thêm bạn bè</button><button>Nhắn tin</button></main>"
+        )
+    else:
+        profile["html"] = (
+            f'<script>history.replaceState({{}}, "", "/tran.thanh.dat.demo");</script>'
+            f"<main><h1>{heading}</h1><button>Thêm bạn bè</button><button>Nhắn tin</button></main>"
+        )
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ còn ạ"])
+    async with sessions() as db:
+        assert await consult_e2ee(FacebookWorker(inbox), e2ee_chat, db, llm) == expected_replied
+    assert len(inbox.page.context.pages) == 1
+
+
+async def test_scan_threads_normalizes_unread_prefix_and_relative_timestamp(inbox):
+    from app.workers.messenger_dom import SCAN_THREADS
+
+    await inbox.get_page("facebook", CHATS, channel="chrome")
+    await inbox.page.set_content("""
+        <nav role="navigation">
+          <div role="row"><a href="/messages/e2ee/t/2344602112991829/">
+            <strong>Trần Thành Đạt</strong>
+            <span data-testid="message-preview">Tin nhắn chưa đọc:anh xin thông tin phòng trọ Thủ Đức · 2 phút</span>
+            <span aria-label="Chưa đọc"></span>
+          </a></div>
+        </nav>
+    """)
+    s = settings.load_selectors()["facebook_messenger"]
+    found = await inbox.page.locator(s["thread_link"]).evaluate_all(
+        SCAN_THREADS, {"s": s, "open": None, "unreadTabActive": False, "isRequest": False, "allowRead": False, "limit": 0}
+    )
+    assert len(found) == 1
+    assert found[0]["preview"] == "anh xin thông tin phòng trọ Thủ Đức"
