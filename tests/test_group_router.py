@@ -1,5 +1,8 @@
 import json
 import random
+from collections import Counter
+from datetime import datetime, timedelta
+from itertools import pairwise
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -8,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db.database import get_db, init_db
-from app.db.models import BotSettings, PostQueue
+from app.db.models import BotSettings, PostQueue, Room
 from app.main import app
 from app.services.group_router import (
     classify_fb_group,
@@ -19,8 +22,13 @@ from app.services.group_router import (
     select_target_groups_for_zone,
     summarize_group_buckets,
 )
+from app.services.phongtro_club import (
+    get_group_priority_tier,
+    get_phongtro_club_entry,
+    load_phongtro_club_groups,
+    sync_phongtro_club_and_reprioritize,
+)
 from app.workers.facebook_worker import FacebookWorker
-
 
 SAMPLE_GROUPS = [
     ("https://web.facebook.com/groups/PhongTroThuDuc/", ""),
@@ -323,3 +331,130 @@ async def test_sync_group_names_endpoint_autosaves_new_list_before_scanning(tmp_
     finally:
         app.dependency_overrides.clear()
         await test_engine.dispose()
+
+
+def test_club_catalog_and_canonical_lookup():
+    entries = load_phongtro_club_groups()
+    assert len({e["group_id"].lower() for e in entries}) == 127
+    assert Counter(e["type"] for e in entries) == {"free": 64, "vip": 63}
+    for entry in entries:
+        alias = entry["url"].replace("www.", "web.").upper().rstrip("/") + "?ref=share"
+        assert get_phongtro_club_entry(alias) == entry
+        info = classify_fb_group(alias)
+        assert info.name == entry["name"] and info.tier == entry["type"]
+    assert get_group_priority_tier(entries[0]["url"].replace("www.", "fake")) == "regular"
+    assert get_phongtro_club_entry("https://example.org/?next=" + entries[0]["url"]) is None
+    counts = summarize_group_buckets([e["url"] for e in entries] + ["https://facebook.com/groups/test/"])
+    assert (counts["free_count"], counts["regular_count"], counts["vip_count"]) == (64, 1, 63)
+
+
+@pytest.mark.parametrize(("zone", "district", "expected"), [
+    ("sai_gon", "Tân Phú", [4, 3, 1, 2, 0]),
+    ("thu_duc_binh_duong", "Thủ Đức", [2, 1]),
+    ("ha_noi", "Cầu Giấy", [6, 5, 0]),
+    ("all", "", list(range(8))),
+])
+def test_club_priority_before_geography_and_limit(zone, district, expected):
+    entries = load_phongtro_club_groups()
+    by_tier = {tier: [e["url"] for e in entries if e["type"] == tier][:8] for tier in ("vip", "free")}
+    by_tier["regular"] = [f"https://facebook.com/groups/test{i}/" for i in range(8)]
+    labels = ["Nhà trọ", "Bình Dương", "Thủ Đức", "Sài Gòn", "Tân Phú", "Hà Nội", "Cầu Giấy", "Đà Nẵng"]
+    urls = by_tier["vip"] + by_tier["regular"] + by_tier["free"]
+    meta = dict(zip(urls, labels * 3, strict=True))
+    ordered = [by_tier[t][i] for t in ("free", "regular", "vip") for i in expected]
+    result = select_target_groups_for_zone(urls, meta, zone, district=district)
+    assert [g.url for g in result] == ordered
+    assert [g.url for g in select_target_groups_for_zone(urls, meta, zone, district=district, limit=3)] == ordered[:3]
+    shuffled = select_target_groups_for_zone(urls, meta, zone, district=district,
+                                             shuffle_within_tier=True, rng=random.Random(42))
+    assert [(g.tier, g.bucket if zone != "all" else None) for g in shuffled] == [
+        (g.tier, g.bucket if zone != "all" else None) for g in result
+    ]
+    if zone != "all":
+        for a, b in zip(result, shuffled, strict=True):
+            if a.name == district:
+                assert b.name == district
+
+
+def test_quan_1_does_not_match_quan_11():
+    urls = ["https://facebook.com/groups/a/", "https://facebook.com/groups/b/"]
+    meta = {urls[0]: "Quận 11", urls[1]: "Quận 1"}
+    assert select_target_groups_for_zone(urls, meta, "sai_gon", district="Quận 1")[0].url == urls[1]
+
+
+@pytest.mark.parametrize("golden", [True, False])
+async def test_club_sync_reorders_once_without_recreating_history(tmp_path, golden):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'sync.db').as_posix()}")
+    try:
+        await init_db(engine)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            cfg = await db.get(BotSettings, 1)
+            assert cfg and json.loads(cfg.target_fb_groups_json) == []
+            catalog = load_phongtro_club_groups()
+            free = [g["url"] for g in catalog if g["type"] == "free"]
+            vip = [g["url"] for g in catalog if g["type"] == "vip"][:38]
+            regular = [f"https://facebook.com/groups/local{i}/" for i in range(89)]
+            alias = free[0].replace("www.", "web.") + "?ref=share"
+            cfg.target_fb_groups_json = json.dumps(vip + regular + [alias] + free[:13])
+            cfg.target_fb_group_meta_json = json.dumps({alias: "Thông báo", regular[0]: "Tân Phú",
+                                                       regular[1]: "Hà Nội", vip[0]: "Sai tên"})
+            cfg.golden_hours_enabled = golden
+            cfg.min_delay_minutes = cfg.max_delay_minutes = 7
+            original = datetime(2025, 1, 1)
+            for rid, label in enumerate(["Tân Phú", "Thủ Đức", "Hà Nội", "Tân Phú", "Tân Phú"], 1):
+                db.add(Room(id=rid, source_post_id=str(rid), raw_caption=label, district=label,
+                            status="sold_out" if rid == 4 else "available"))
+            db.add(Room(id=6, source_post_id="6", raw_caption="Căn hộ ven biển", region="Đà Nẵng"))
+            await db.flush()
+
+            def add(rid, url, status="approved"):
+                db.add(PostQueue(room_id=rid, target_group_url=url, status=status, scheduled_at=original,
+                                 caption_to_post="Caption", image_paths_json='["room.png"]'))
+            add(1, vip[0])
+            add(1, regular[1])
+            add(1, regular[0])
+            add(1, free[0], "posted")
+            add(1, free[1], "skipped")
+            add(1, free[2], "failed")
+            add(2, regular[0], "pending_approval")
+            add(3, regular[1])
+            add(4, regular[0])
+            add(5, "")
+            add(6, regular[0])
+            await db.commit()
+            before = datetime.now()
+            stats = await sync_phongtro_club_and_reprioritize(db)
+            assert (stats["total_groups"], stats["added_free_groups"]) == (191, 51)
+            assert (stats["free_count"], stats["regular_count"], stats["vip_count"]) == (64, 89, 38)
+            urls = json.loads(cfg.target_fb_groups_json)
+            meta = json.loads(cfg.target_fb_group_meta_json)
+            assert [get_group_priority_tier(u) for u in urls] == ["free"] * 64 + ["regular"] * 89 + ["vip"] * 38
+            assert meta[regular[0]] == "Tân Phú" and meta[alias] == catalog[0]["name"]
+            vip_entry = get_phongtro_club_entry(vip[0])
+            assert vip_entry and meta[vip[0]] == vip_entry["name"]
+            assert stats["added_free_posts"] == 62 - 3 + 6
+            assert stats["reprioritized_rooms"] == 5
+            assert all(get_group_priority_tier(u) != "vip" or u in vip for u in urls)
+            assert stats["reprioritized_posts"] == 7 + stats["added_free_posts"]
+            rows = list(await db.scalars(select(PostQueue).order_by(PostQueue.scheduled_at, PostQueue.id)))
+            assert len(rows) == 11 + stats["added_free_posts"]
+            active = [r for r in rows if r.room_id == 1 and r.status == "approved"]
+            assert [r.target_group_url for r in active[-3:]] == [regular[0], vip[0], regular[1]]
+            assert active[0].scheduled_at and active[0].scheduled_at > before
+            assert all(get_group_priority_tier(r.target_group_url) == "free" for r in active[:-3])
+            for a, b in pairwise(active):
+                assert a.scheduled_at and b.scheduled_at and a.scheduled_at < b.scheduled_at
+                if golden:
+                    assert a.scheduled_at.strftime("%H:%M") in json.loads(cfg.golden_hours_json)
+                else:
+                    assert b.scheduled_at - a.scheduled_at == timedelta(minutes=7)
+            assert all(r.status == "pending_approval" for r in rows if r.room_id == 2)
+            assert all(r.caption_to_post == "Caption" and r.image_paths_json == '["room.png"]' for r in rows)
+            assert all(r.scheduled_at == original for r in rows if r.status in ("posted", "skipped", "failed") or not r.target_group_url)
+            snapshot = [(r.id, r.scheduled_at, r.status) for r in rows]
+            again = await sync_phongtro_club_and_reprioritize(db)
+            assert not any(again[k] for k in ("added_free_groups", "added_free_posts", "reprioritized_rooms", "reprioritized_posts"))
+            assert snapshot == [(r.id, r.scheduled_at, r.status) for r in await db.scalars(
+                select(PostQueue).order_by(PostQueue.scheduled_at, PostQueue.id))]
+    finally:
+        await engine.dispose()

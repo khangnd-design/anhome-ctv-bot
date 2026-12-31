@@ -72,7 +72,7 @@ def same_origin(connection: HTTPConnection) -> bool:
     origin = connection.headers.get("origin")
     if not origin:
         return connection.headers.get("sec-fetch-site") != "cross-site"
-    expected = settings.public_base_url or str(connection.base_url)
+    expected = str(connection.base_url)
     expected = expected.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
     try:
         actual_url, expected_url = urlsplit(origin), urlsplit(expected)
@@ -93,7 +93,7 @@ class AdminAuthMiddleware:
         connection = HTTPConnection(scope)
         path = scope["path"]
         public = scope["type"] == "http" and (
-            path in {"/login", "/webhook/facebook"}
+            path == "/login"
             or (path == "/api/health" and scope["method"] == "GET")
         )
         unsafe = scope["type"] == "websocket" or scope.get("method") not in {"GET", "HEAD", "OPTIONS"}
@@ -107,11 +107,11 @@ class AdminAuthMiddleware:
                 if scope["type"] == "websocket":
                     return await send({"type": "websocket.close", "code": 1008})
                 return await JSONResponse({"detail": "Origin rejected"}, 403)(scope, receive, send)
-        # Fail closed if a cloud deployment accidentally starts without a password.
-        if not public and not settings.dashboard_admin_password and (settings.in_docker or settings.public_base_url):
+        # Fail closed if an externally reachable server accidentally starts without a password.
+        if not public and not settings.dashboard_admin_password and settings.requires_admin_password:
             if scope["type"] == "websocket":
                 return await send({"type": "websocket.close", "code": 1008})
-            return await JSONResponse({"detail": "Cloud admin password is required"}, 503)(scope, receive, send)
+            return await JSONResponse({"detail": "Dashboard admin password is required"}, 503)(scope, receive, send)
 
         async def secure_headers(message):
             if message["type"] == "http.response.start" and settings.dashboard_admin_password:

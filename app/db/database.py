@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import settings
@@ -19,8 +19,27 @@ def _ensure_data_dir() -> None:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
 
+def create_db_engine(url: str):
+    if not url.startswith("sqlite+aiosqlite:"):
+        return create_async_engine(url)
+    db_engine = create_async_engine(url, connect_args={"timeout": 30})
+
+    @event.listens_for(db_engine.sync_engine, "connect")
+    def configure_sqlite(connection, _record):
+        cursor = connection.cursor()
+        try:
+            cursor.execute("PRAGMA busy_timeout=15000")
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+    return db_engine
+
+
 _ensure_data_dir()
-engine = create_async_engine(settings.database_url, echo=False, future=True)
+engine = create_db_engine(settings.database_url)
 AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 PLATFORMS = ("muse_web", "zalo", "nhatrovn", "facebook")

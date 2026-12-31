@@ -1,0 +1,894 @@
+{
+  "source": "https://phongtro.club/",
+  "groups": [
+    {
+      "group_id": "421423943169788",
+      "name": "PHÒNG TRỌ TP.HCM",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/421423943169788/",
+      "type": "free"
+    },
+    {
+      "group_id": "541981194069722",
+      "name": "PHÒNG TRỌ TP.HCM GIÁ RẺ",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/541981194069722/",
+      "type": "free"
+    },
+    {
+      "group_id": "1041817824336472",
+      "name": "PHÒNG TRỌ SINH VIÊN TP.HCM",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/1041817824336472/",
+      "type": "free"
+    },
+    {
+      "group_id": "2573980229535866",
+      "name": "PHÒNG TRỌ BÌNH THẠNH",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/2573980229535866/",
+      "type": "vip"
+    },
+    {
+      "group_id": "2278850965559541",
+      "name": "PHÒNG TRỌ BÌNH TÂN",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/2278850965559541/",
+      "type": "vip"
+    },
+    {
+      "group_id": "2355478744772354",
+      "name": "PHÒNG TRỌ CẦN GIỜ",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/2355478744772354/",
+      "type": "free"
+    },
+    {
+      "group_id": "455491991950399",
+      "name": "PHÒNG TRỌ CỦ CHI",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/455491991950399/",
+      "type": "free"
+    },
+    {
+      "group_id": "370186523581102",
+      "name": "PHÒNG TRỌ BÌNH CHÁNH",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/370186523581102/",
+      "type": "vip"
+    },
+    {
+      "group_id": "2054994458140805",
+      "name": "PHÒNG TRỌ GÒ VẤP",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/2054994458140805/",
+      "type": "vip"
+    },
+    {
+      "group_id": "472430530224811",
+      "name": "PHÒNG TRỌ HÓC MÔN",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/472430530224811/",
+      "type": "vip"
+    },
+    {
+      "group_id": "481654072662400",
+      "name": "PHÒNG TRỌ NHÀ BÈ",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/481654072662400/",
+      "type": "vip"
+    },
+    {
+      "group_id": "442727322949252",
+      "name": "PHÒNG TRỌ PHÚ NHUẬN",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/442727322949252/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1354582404708132",
+      "name": "PHÒNG TRỌ TÂN BÌNH",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/1354582404708132/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1282941205213042",
+      "name": "PHÒNG TRỌ TÂN PHÚ",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/1282941205213042/",
+      "type": "vip"
+    },
+    {
+      "group_id": "637008063473354",
+      "name": "PHÒNG TRỌ THỦ ĐỨC",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/637008063473354/",
+      "type": "vip"
+    },
+    {
+      "group_id": "469991620456842",
+      "name": "PHÒNG TRỌ QUẬN 1",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/469991620456842/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1697400220393528",
+      "name": "PHÒNG TRỌ QUẬN 2",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/1697400220393528/",
+      "type": "vip"
+    },
+    {
+      "group_id": "939329636411247",
+      "name": "PHÒNG TRỌ QUẬN 3",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/939329636411247/",
+      "type": "vip"
+    },
+    {
+      "group_id": "2376404889063299",
+      "name": "PHÒNG TRỌ QUẬN 4",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/2376404889063299/",
+      "type": "vip"
+    },
+    {
+      "group_id": "399718653986872",
+      "name": "PHÒNG TRỌ QUẬN 5",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/399718653986872/",
+      "type": "vip"
+    },
+    {
+      "group_id": "946482542367995",
+      "name": "PHÒNG TRỌ QUẬN 6",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/946482542367995/",
+      "type": "vip"
+    },
+    {
+      "group_id": "479324912895735",
+      "name": "PHÒNG TRỌ QUẬN 7",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/479324912895735/",
+      "type": "vip"
+    },
+    {
+      "group_id": "413947782578583",
+      "name": "PHÒNG TRỌ QUẬN 8",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/413947782578583/",
+      "type": "vip"
+    },
+    {
+      "group_id": "463464481052825",
+      "name": "PHÒNG TRỌ QUẬN 9",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/463464481052825/",
+      "type": "vip"
+    },
+    {
+      "group_id": "432436947355301",
+      "name": "PHÒNG TRỌ QUẬN 10",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/432436947355301/",
+      "type": "vip"
+    },
+    {
+      "group_id": "478771832918665",
+      "name": "PHÒNG TRỌ QUẬN 11",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/478771832918665/",
+      "type": "vip"
+    },
+    {
+      "group_id": "2172469129517183",
+      "name": "PHÒNG TRỌ QUẬN 12",
+      "administrator": "Admin Đỗ Phú Quý",
+      "url": "https://www.facebook.com/groups/2172469129517183/",
+      "type": "vip"
+    },
+    {
+      "group_id": "951618395626485",
+      "name": "Phòng trọ TP.HCM",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/951618395626485/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1156166728802798",
+      "name": "Phòng trọ TP.HCM giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1156166728802798/",
+      "type": "vip"
+    },
+    {
+      "group_id": "319199552982373",
+      "name": "Phòng trọ Bình Thạnh",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/319199552982373/",
+      "type": "vip"
+    },
+    {
+      "group_id": "3753675908051601",
+      "name": "Phòng trọ Bình Thạnh giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/3753675908051601/",
+      "type": "vip"
+    },
+    {
+      "group_id": "2978167548968386",
+      "name": "Phòng trọ Bình Tân",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/2978167548968386/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1607097390110132",
+      "name": "Phòng trọ Bình Tân giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1607097390110132/",
+      "type": "vip"
+    },
+    {
+      "group_id": "2044728895671105",
+      "name": "Phòng trọ Bình Chánh",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/2044728895671105/",
+      "type": "free"
+    },
+    {
+      "group_id": "815794337293334",
+      "name": "Phòng trọ Bình Chánh giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/815794337293334/",
+      "type": "free"
+    },
+    {
+      "group_id": "2348707268492236",
+      "name": "Phòng trọ Gò Vấp",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/2348707268492236/",
+      "type": "vip"
+    },
+    {
+      "group_id": "117392872153631",
+      "name": "Phòng trọ Gò Vấp giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/117392872153631/",
+      "type": "vip"
+    },
+    {
+      "group_id": "174845190618138",
+      "name": "Phòng trọ Hóc Môn",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/174845190618138/",
+      "type": "free"
+    },
+    {
+      "group_id": "1205088494079077",
+      "name": "Phòng trọ Hóc Môn giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1205088494079077/",
+      "type": "free"
+    },
+    {
+      "group_id": "556461415304297",
+      "name": "Phòng trọ Nhà Bè",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/556461415304297/",
+      "type": "free"
+    },
+    {
+      "group_id": "3844194632492810",
+      "name": "Phòng trọ Nhà Bè giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/3844194632492810/",
+      "type": "free"
+    },
+    {
+      "group_id": "246887099977728",
+      "name": "Phòng trọ Phú Nhuận",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/246887099977728/",
+      "type": "vip"
+    },
+    {
+      "group_id": "385523879441538",
+      "name": "Phòng trọ Phú Nhuận giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/385523879441538/",
+      "type": "vip"
+    },
+    {
+      "group_id": "938605539900301",
+      "name": "Phòng trọ Tân Bình",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/938605539900301/",
+      "type": "vip"
+    },
+    {
+      "group_id": "171240698202580",
+      "name": "Phòng trọ Tân Bình giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/171240698202580/",
+      "type": "vip"
+    },
+    {
+      "group_id": "777730286451210",
+      "name": "Phòng trọ Tân Phú",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/777730286451210/",
+      "type": "vip"
+    },
+    {
+      "group_id": "917492492012532",
+      "name": "Phòng trọ Tân Phú giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/917492492012532/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1321388341389402",
+      "name": "Phòng trọ Thủ Đức",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1321388341389402/",
+      "type": "vip"
+    },
+    {
+      "group_id": "266303911396608",
+      "name": "Phòng trọ Thủ Đức giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/266303911396608/",
+      "type": "vip"
+    },
+    {
+      "group_id": "3252846551490445",
+      "name": "Phòng trọ Quận 1",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/3252846551490445/",
+      "type": "free"
+    },
+    {
+      "group_id": "2449423718599208",
+      "name": "Phòng trọ Quận 1 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/2449423718599208/",
+      "type": "free"
+    },
+    {
+      "group_id": "666928300535066",
+      "name": "Phòng trọ Quận 2",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/666928300535066/",
+      "type": "vip"
+    },
+    {
+      "group_id": "989654241801775",
+      "name": "Phòng trọ Quận 2 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/989654241801775/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1547734145991004",
+      "name": "Phòng trọ Quận 3",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1547734145991004/",
+      "type": "free"
+    },
+    {
+      "group_id": "1971924433222602",
+      "name": "Phòng trọ Quận 3 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1971924433222602/",
+      "type": "free"
+    },
+    {
+      "group_id": "301836050821320",
+      "name": "Phòng trọ Quận 4",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/301836050821320/",
+      "type": "free"
+    },
+    {
+      "group_id": "368010377930212",
+      "name": "Phòng trọ Quận 4 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/368010377930212/",
+      "type": "free"
+    },
+    {
+      "group_id": "726145838185291",
+      "name": "Phòng trọ Quận 5",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/726145838185291/",
+      "type": "free"
+    },
+    {
+      "group_id": "3686072361661007",
+      "name": "Phòng trọ Quận 5 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/3686072361661007/",
+      "type": "free"
+    },
+    {
+      "group_id": "419622599083360",
+      "name": "Phòng trọ Quận 6",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/419622599083360/",
+      "type": "free"
+    },
+    {
+      "group_id": "1116869312679976",
+      "name": "Phòng trọ Quận 6 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1116869312679976/",
+      "type": "free"
+    },
+    {
+      "group_id": "2518376441787416",
+      "name": "Phòng trọ Quận 7",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/2518376441787416/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1195799710928076",
+      "name": "Phòng trọ Quận 7 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1195799710928076/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1877489659054782",
+      "name": "Phòng trọ Quận 8",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1877489659054782/",
+      "type": "vip"
+    },
+    {
+      "group_id": "454817048918650",
+      "name": "Phòng trọ Quận 8 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/454817048918650/",
+      "type": "vip"
+    },
+    {
+      "group_id": "241586153799807",
+      "name": "Phòng trọ Quận 10",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/241586153799807/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1770950396402631",
+      "name": "Phòng trọ Quận 10 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1770950396402631/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1050491411651436",
+      "name": "Phòng trọ Quận 11",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/1050491411651436/",
+      "type": "free"
+    },
+    {
+      "group_id": "754072319712595",
+      "name": "Phòng trọ Quận 11 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/754072319712595/",
+      "type": "free"
+    },
+    {
+      "group_id": "2824462994448386",
+      "name": "Phòng trọ Quận 12",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/2824462994448386/",
+      "type": "vip"
+    },
+    {
+      "group_id": "630737368750657",
+      "name": "Phòng trọ Quận 12 giá rẻ",
+      "administrator": "Admin Dạ Thảo",
+      "url": "https://www.facebook.com/groups/630737368750657/",
+      "type": "vip"
+    },
+    {
+      "group_id": "841677291385072",
+      "name": "Phòng Trọ Bình Thạnh",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/841677291385072/",
+      "type": "vip"
+    },
+    {
+      "group_id": "2717504721614491",
+      "name": "Phòng Trọ Bình Thạnh Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/2717504721614491/",
+      "type": "vip"
+    },
+    {
+      "group_id": "495311978008834",
+      "name": "Phòng Trọ Bình Tân",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/495311978008834/",
+      "type": "vip"
+    },
+    {
+      "group_id": "179948820383636",
+      "name": "Phòng Trọ Bình Tân Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/179948820383636/",
+      "type": "vip"
+    },
+    {
+      "group_id": "428202580269549",
+      "name": "Phòng Trọ Bình Chánh",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/428202580269549/",
+      "type": "free"
+    },
+    {
+      "group_id": "1371530913192928",
+      "name": "Phòng Trọ Bình Chánh Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/1371530913192928/",
+      "type": "free"
+    },
+    {
+      "group_id": "1667988863746013",
+      "name": "Phòng Trọ Nhà Bè",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/1667988863746013/",
+      "type": "free"
+    },
+    {
+      "group_id": "834849815091976",
+      "name": "Phòng Trọ Hóc Môn",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/834849815091976/",
+      "type": "free"
+    },
+    {
+      "group_id": "1068496568619105",
+      "name": "Phòng Trọ Gò Vấp",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/1068496568619105/",
+      "type": "vip"
+    },
+    {
+      "group_id": "768251430518865",
+      "name": "Phòng Trọ Gò Vấp Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/768251430518865/",
+      "type": "vip"
+    },
+    {
+      "group_id": "214310782946697",
+      "name": "Phòng Trọ Phú Nhuận",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/214310782946697/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1106298049798376",
+      "name": "Phòng Trọ Phú Nhuận Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/1106298049798376/",
+      "type": "free"
+    },
+    {
+      "group_id": "1181857069707721",
+      "name": "Phòng Trọ Tân Bình",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/1181857069707721/",
+      "type": "vip"
+    },
+    {
+      "group_id": "991234028350045",
+      "name": "Phòng Trọ Tân Bình Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/991234028350045/",
+      "type": "vip"
+    },
+    {
+      "group_id": "775847559485597",
+      "name": "Phòng Trọ Tân Phú",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/775847559485597/",
+      "type": "vip"
+    },
+    {
+      "group_id": "777555926507787",
+      "name": "Phòng Trọ Tân Phú Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/777555926507787/",
+      "type": "vip"
+    },
+    {
+      "group_id": "471723870201925",
+      "name": "Phòng Trọ Thủ Đức",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/471723870201925/",
+      "type": "vip"
+    },
+    {
+      "group_id": "237034508051115",
+      "name": "Phòng Trọ Thủ Đức Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/237034508051115/",
+      "type": "free"
+    },
+    {
+      "group_id": "427123348572120",
+      "name": "Phòng Trọ Quận 1",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/427123348572120/",
+      "type": "free"
+    },
+    {
+      "group_id": "714842259180344",
+      "name": "Phòng Trọ Quận 1 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/714842259180344/",
+      "type": "free"
+    },
+    {
+      "group_id": "462881441477438",
+      "name": "Phòng Trọ Quận 2 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/462881441477438/",
+      "type": "free"
+    },
+    {
+      "group_id": "277007980497004",
+      "name": "Phòng Trọ Quận 3",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/277007980497004/",
+      "type": "free"
+    },
+    {
+      "group_id": "267686401307524",
+      "name": "Phòng Trọ Quận 3 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/267686401307524/",
+      "type": "free"
+    },
+    {
+      "group_id": "521472847064825",
+      "name": "Phòng Trọ Quận 4",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/521472847064825/",
+      "type": "free"
+    },
+    {
+      "group_id": "845561382842428",
+      "name": "Phòng Trọ Quận 4 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/845561382842428/",
+      "type": "free"
+    },
+    {
+      "group_id": "175820233800389",
+      "name": "Phòng Trọ Quận 5",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/175820233800389/",
+      "type": "free"
+    },
+    {
+      "group_id": "271477897551035",
+      "name": "Phòng Trọ Quận 5 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/271477897551035/",
+      "type": "free"
+    },
+    {
+      "group_id": "505913188739751",
+      "name": "Phòng Trọ Quận 6",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/505913188739751/",
+      "type": "free"
+    },
+    {
+      "group_id": "637224216861371",
+      "name": "Phòng Trọ Quận 6 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/637224216861371/",
+      "type": "free"
+    },
+    {
+      "group_id": "4067810569930698",
+      "name": "Phòng Trọ Quận 7",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/4067810569930698/",
+      "type": "free"
+    },
+    {
+      "group_id": "511693526486114",
+      "name": "Phòng Trọ Quận 7 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/511693526486114/",
+      "type": "free"
+    },
+    {
+      "group_id": "2060645321069212",
+      "name": "Phòng Trọ Quận 8",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/2060645321069212/",
+      "type": "free"
+    },
+    {
+      "group_id": "228003422454620",
+      "name": "Phòng Trọ Quận 8 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/228003422454620/",
+      "type": "free"
+    },
+    {
+      "group_id": "1113137715860928",
+      "name": "Phòng Trọ Quận 10",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/1113137715860928/",
+      "type": "vip"
+    },
+    {
+      "group_id": "1268130930236233",
+      "name": "Phòng Trọ Quận 10 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/1268130930236233/",
+      "type": "free"
+    },
+    {
+      "group_id": "843755797898840",
+      "name": "Phòng Trọ Quận 11",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/843755797898840/",
+      "type": "free"
+    },
+    {
+      "group_id": "453476037072857",
+      "name": "Phòng Trọ Quận 11 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/453476037072857/",
+      "type": "free"
+    },
+    {
+      "group_id": "246153250146608",
+      "name": "Phòng Trọ Quận 12",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/246153250146608/",
+      "type": "vip"
+    },
+    {
+      "group_id": "161544025810481",
+      "name": "Phòng Trọ Quận 12 Giá Rẻ",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/161544025810481/",
+      "type": "free"
+    },
+    {
+      "group_id": "337135299466117",
+      "name": "Phòng Trọ Bến Cát",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/337135299466117/",
+      "type": "free"
+    },
+    {
+      "group_id": "434364016264838",
+      "name": "Phòng Trọ Dĩ An",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/434364016264838/",
+      "type": "vip"
+    },
+    {
+      "group_id": "511278744598058",
+      "name": "Phòng Trọ Tân Uyên",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/511278744598058/",
+      "type": "free"
+    },
+    {
+      "group_id": "1671673980263151",
+      "name": "Phòng Trọ Thủ Dầu Một",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/1671673980263151/",
+      "type": "free"
+    },
+    {
+      "group_id": "517760854012369",
+      "name": "Phòng Trọ Thuận An",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/517760854012369/",
+      "type": "free"
+    },
+    {
+      "group_id": "272749761049539",
+      "name": "Phòng Trọ Bà Rịa - Vũng Tàu",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/272749761049539/",
+      "type": "free"
+    },
+    {
+      "group_id": "1005457401055176",
+      "name": "Phòng Trọ Vũng Tàu",
+      "administrator": "Admin Trí Tâm 1",
+      "url": "https://www.facebook.com/groups/1005457401055176/",
+      "type": "free"
+    },
+    {
+      "group_id": "189970929706476",
+      "name": "KTX, SleepBox, Ở Ghép TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/189970929706476/",
+      "type": "free"
+    },
+    {
+      "group_id": "198764051821935",
+      "name": "Cho Thuê Nhà Trọ, Căn Hộ Mini, Phòng Trọ TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/198764051821935/",
+      "type": "free"
+    },
+    {
+      "group_id": "309553530059679",
+      "name": "Cho Thuê Căn Hộ TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/309553530059679/",
+      "type": "free"
+    },
+    {
+      "group_id": "665757510747631",
+      "name": "Cho Thuê Nhà, Căn Hộ, Phòng Trọ TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/665757510747631/",
+      "type": "free"
+    },
+    {
+      "group_id": "2773749519531897",
+      "name": "Cho Thuê Căn Hộ, Phòng Trọ Rẻ Đẹp TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/2773749519531897/",
+      "type": "free"
+    },
+    {
+      "group_id": "290071685366586",
+      "name": "Căn Hộ & Phòng Trọ Giá Rẻ TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/290071685366586/",
+      "type": "free"
+    },
+    {
+      "group_id": "469404667632031",
+      "name": "Cho Thuê Nhà & Mặt Bằng Kinh Doanh TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/469404667632031/",
+      "type": "free"
+    },
+    {
+      "group_id": "560678784038375",
+      "name": "Cho Thuê Nhà - Mặt Bằng Kinh Doanh TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/560678784038375/",
+      "type": "free"
+    },
+    {
+      "group_id": "302233684008225",
+      "name": "Sang Nhượng & Cho Thuê Mặt Bằng Kinh Doanh TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/302233684008225/",
+      "type": "free"
+    },
+    {
+      "group_id": "453440852551149",
+      "name": "Cho Thuê Văn Phòng, Mặt Bằng Kinh Doanh TP.HCM",
+      "administrator": "Admin Trí Tâm 2",
+      "url": "https://www.facebook.com/groups/453440852551149/",
+      "type": "free"
+    }
+  ]
+}

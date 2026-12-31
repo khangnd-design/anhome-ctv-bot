@@ -37,15 +37,14 @@ class AppConfig(BaseSettings):
     dashboard_admin_username: str = "admin"
     dashboard_admin_password: str = Field(default="", repr=False, exclude=True)
     dashboard_session_secret: str = Field(default="", repr=False, exclude=True)
-    public_base_url: str = ""
-    hf_token: str = Field(default="", repr=False, exclude=True)
-    hf_state_dataset_repo: str = ""
-    state_encryption_key: str = Field(default="", repr=False, exclude=True)
-    cloud_backup_interval_minutes: int = Field(default=30, ge=1)
     novnc_enabled: bool = False
     in_docker: bool = False
     browser_headless: bool = False
     selectors_config_path: str = "config/selectors.yaml"
+
+    @property
+    def requires_admin_password(self) -> bool:
+        return self.in_docker or self.app_host.strip().lower() not in {"127.0.0.1", "localhost", "::1"}
 
     @property
     def data_dir(self) -> Path:

@@ -5,7 +5,7 @@ import re
 from app.services.caption_processor import extract_phone_numbers
 from app.services.room_matcher import parse_budget_vnd, strip_vn_accents
 
-DEFAULT_RENTAL_TRIGGER_KEYWORDS = (
+GREETING_TRIGGER_KEYWORDS = (
     "hi",
     "hello",
     "alo",
@@ -20,6 +20,11 @@ DEFAULT_RENTAL_TRIGGER_KEYWORDS = (
     "chị ơi",
     "em ơi",
     "bạn ơi",
+    "hỏi chút",
+    "hỏi xíu",
+)
+
+DEFAULT_RENTAL_TRIGGER_KEYWORDS = (
     "xin tt",
     "xin thông tin",
     "xin info",
@@ -32,8 +37,6 @@ DEFAULT_RENTAL_TRIGGER_KEYWORDS = (
     "bài đăng",
     "cho mình hỏi",
     "cho em hỏi",
-    "hỏi chút",
-    "hỏi xíu",
     "nhà trọ",
     "ở ghép",
     "ktx",
@@ -142,6 +145,7 @@ def _words(text: str) -> str:
 
 
 # Match complete words. Bare “cho” often means “give”, not “market”.
+_GREETINGS = frozenset(map(_words, GREETING_TRIGGER_KEYWORDS))
 _DEFAULT_TERMS = frozenset(_words(term) for term in DEFAULT_RENTAL_TRIGGER_KEYWORDS if term != "chợ")
 
 
@@ -154,17 +158,22 @@ def matches_rental_trigger(
     custom_keywords: list[str] | None = None,
     trigger_enabled: bool = True,
 ) -> bool:
+    text = (text or "").strip().casefold()
+    words = _words(text)
+    if not is_non_friend and words in _GREETINGS:
+        return False
     if is_existing_customer or (has_incoming_image and is_non_friend):
         return True
-    text = (text or "").strip().casefold()
     if not text:
         return False
     if not trigger_enabled or parse_budget_vnd(text) > 0 or extract_phone_numbers(text):
         return True
     if re.search(r"\bchợ\b", text):
         return True
-    normalized = f" {_words(text)} "
-    if any(f" {term} " in normalized for term in map(_words, custom_keywords or []) if term):
+    normalized = f" {words} "
+    if is_non_friend and any(f" {term} " in normalized for term in _GREETINGS):
+        return True
+    if any(f" {term} " in normalized for term in map(_words, custom_keywords or []) if term and term not in _GREETINGS):
         return True
     # Folding Vietnamese diacritics also turns “đi ăn” into “Dĩ An”.
     clean = re.sub(r"\b(?:đi ăn|gia đình|trò chơi|trò chuyện)\b", " ", text)

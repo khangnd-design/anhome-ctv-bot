@@ -708,7 +708,7 @@ async def test_nhatrovn_scheduler_keepalive_interval_and_emergency_pause(
         assert job.trigger.interval.total_seconds() == minutes * 60
         assert job.max_instances == 1 and job.coalesce
         assert {job.id for job in scheduler.scheduler.get_jobs()} == {
-            "keep_alive_nhatrovn", "publish_posts", "poll_messages", "sync_followup", "scrape_zalo_groups",
+            "keep_alive_nhatrovn", "publish_posts", "poll_messages", "sync_followup", "scrape_zalo_groups", "cleanup_temp_images",
         }
         async with nhatrovn_sessions() as db:
             (await db.get(BotSettings, 1)).emergency_paused = True

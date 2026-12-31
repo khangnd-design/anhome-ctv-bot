@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import shutil
@@ -9,11 +10,13 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from playwright.async_api import Error as PlaywrightError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db.models import PlatformStatus
 
+logger = logging.getLogger(__name__)
 
 DEFAULT_PLATFORM_URLS = {
     "muse_web": "https://muse.ai",
@@ -80,6 +83,46 @@ class BrowserManager:
             self._playwright = await async_playwright().start()
         return self._playwright
 
+    def active_count(self) -> int:
+        return sum(not page.is_closed() for page in self._pages.values())
+
+    async def _launch_context(self, pw: Any, platform: str, headless: bool | None, channel: str | None) -> Any:
+        profile_dir = settings.browser_profiles_dir / platform
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        args = [
+            "--disable-gpu", "--disable-extensions", "--disable-background-networking",
+            "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
+            "--disable-ipc-flooding-protection", "--no-first-run", "--no-default-browser-check",
+            "--metrics-recording-only", "--mute-audio", "--disable-component-update",
+        ]
+        if settings.in_docker:
+            args.extend(["--disable-dev-shm-usage", "--no-sandbox"])
+        linux = sys.platform.startswith("linux")
+        use_headless = settings.browser_headless if headless is None else headless
+        kwargs: dict[str, Any] = {
+            "user_data_dir": str(profile_dir), "args": args,
+            "headless": False if linux and os.environ.get("DISPLAY") else use_headless,
+            "viewport": {"width": 1280, "height": 840}, "locale": "vi-VN",
+        }
+        if channel in ("chrome", "msedge"):
+            binary = "google-chrome" if channel == "chrome" else "microsoft-edge"
+            if not linux or shutil.which(binary):
+                try:
+                    return await pw.chromium.launch_persistent_context(channel=channel, **kwargs)
+                except (PlaywrightError, OSError):
+                    logger.warning("Cannot launch %s for %s, using bundled Chromium", channel, platform)
+        return await pw.chromium.launch_persistent_context(**kwargs)
+
+    @staticmethod
+    async def _trim_extra_pages(ctx: Any, keep_page: Any) -> None:
+        for tab in list(ctx.pages):
+            if tab is keep_page or tab.is_closed():
+                continue
+            try:
+                await asyncio.wait_for(tab.close(), timeout=3)
+            except (PlaywrightError, TimeoutError):
+                logger.warning("Could not close an extra browser tab")
+
     async def get_page(
         self,
         platform: str,
@@ -90,85 +133,22 @@ class BrowserManager:
         async with self._lock:
             pw = await self._ensure_playwright()
             ctx = self._contexts.get(platform)
-            if ctx is None:
-                profile_dir = settings.browser_profiles_dir / platform
-                profile_dir.mkdir(parents=True, exist_ok=True)
-                use_headless = settings.browser_headless if headless is None else headless
-                launch_kwargs: dict[str, Any] = {
-                    "user_data_dir": str(profile_dir),
-                    "headless": use_headless,
-                    "viewport": {"width": 1280, "height": 840},
-                    "locale": "vi-VN",
-                }
-                if channel in ("chrome", "msedge") and (
-                    sys.platform.startswith("linux") and not shutil.which(
-                        "google-chrome" if channel == "chrome" else "microsoft-edge"
-                    )
-                ):
-                    channel = None
-                if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
-                    launch_kwargs["headless"] = False
-                if settings.in_docker:
-                    launch_kwargs["args"] = ["--disable-dev-shm-usage", "--no-sandbox"]
-                if channel in ("chrome", "msedge"):
-                    try:
-                        ctx = await pw.chromium.launch_persistent_context(
-                            channel=channel, **launch_kwargs
-                        )
-                    except Exception:
-                        ctx = await pw.chromium.launch_persistent_context(**launch_kwargs)
-                else:
-                    ctx = await pw.chromium.launch_persistent_context(**launch_kwargs)
-                self._contexts[platform] = ctx
-
             page = self._pages.get(platform)
-            if page is None or page.is_closed():
+            if ctx is not None and (page is None or page.is_closed()):
                 try:
-                    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-                except Exception:
+                    page = next((tab for tab in ctx.pages if not tab.is_closed()), None) or await ctx.new_page()
+                except (PlaywrightError, OSError):
                     # Context was closed manually by the user; relaunch cleanly.
-                    self._contexts.pop(platform, None)
-                    self._pages.pop(platform, None)
-                    if platform == "muse_web":
-                        self.muse_turn_count = 0
-                        self.muse_needs_reset = False
+                    await self.close_platform(platform)
                     ctx = None
-                else:
-                    self._pages[platform] = page
-
             if ctx is None:
-                profile_dir = settings.browser_profiles_dir / platform
-                profile_dir.mkdir(parents=True, exist_ok=True)
-                use_headless = settings.browser_headless if headless is None else headless
-                launch_kwargs = {
-                    "user_data_dir": str(profile_dir),
-                    "headless": use_headless,
-                    "viewport": {"width": 1280, "height": 840},
-                    "locale": "vi-VN",
-                }
-                if channel in ("chrome", "msedge") and (
-                    sys.platform.startswith("linux") and not shutil.which(
-                        "google-chrome" if channel == "chrome" else "microsoft-edge"
-                    )
-                ):
-                    channel = None
-                if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
-                    launch_kwargs["headless"] = False
-                if settings.in_docker:
-                    launch_kwargs["args"] = ["--disable-dev-shm-usage", "--no-sandbox"]
-                if channel in ("chrome", "msedge"):
-                    try:
-                        ctx = await pw.chromium.launch_persistent_context(
-                            channel=channel, **launch_kwargs
-                        )
-                    except Exception:
-                        ctx = await pw.chromium.launch_persistent_context(**launch_kwargs)
-                else:
-                    ctx = await pw.chromium.launch_persistent_context(**launch_kwargs)
+                ctx = await self._launch_context(pw, platform, headless, channel)
                 self._contexts[platform] = ctx
                 page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-                self._pages[platform] = page
-
+            if page is None:
+                raise RuntimeError(f"No browser page available for {platform}")
+            self._pages[platform] = page
+            await self._trim_extra_pages(ctx, page)
             url = target_url or DEFAULT_PLATFORM_URLS.get(platform, "about:blank")
             if url and not _same_app_destination(platform, page.url, url):
                 await page.goto(url, wait_until="domcontentloaded", timeout=30000)

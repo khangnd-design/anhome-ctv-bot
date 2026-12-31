@@ -69,6 +69,12 @@ async def test_dashboard_and_end_to_end_safe_mode_workflow(tmp_path):
             assert "0901.111.222" not in dash2.text
             assert "pending_approval" in dash2.text
 
+            marked = await client.post("/api/posts/1/mark-posted")
+            assert marked.status_code == 303 and marked.headers["location"] == "/#posts"
+            async with session_factory() as db:
+                post = await db.get(PostQueue, 1)
+                assert post and post.status == "posted" and post.posted_at is not None
+
             # 4. Create lead -> mark success -> Anhome commission recorded
             resp = await client.post(
                 "/api/leads/manual",

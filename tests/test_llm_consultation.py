@@ -176,7 +176,7 @@ async def test_muse_web_backend_skips_timestamp_sibling_and_resets_chat():
             mgr = BrowserManager()
             mgr._pages["muse_web"] = page
 
-            async def fake_get_page(platform, url=None, **kwargs):
+            async def fake_get_page(platform, target_url=None, headless=None, channel=None):
                 assert platform == "muse_web"
                 return page
 

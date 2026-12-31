@@ -9,13 +9,14 @@ import shutil
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from PIL import Image
 from sqlalchemy import delete, func, select, update
@@ -45,17 +46,8 @@ from app.services.admin_auth import (
     same_origin,
     valid_credentials,
 )
-from app.services.cloud_state_sync import (
-    StateSyncError,
-    backup_state_to_hf,
-    cloud_state_configured,
-    restore_state_from_hf,
-)
-from app.services.novnc_proxy import router as novnc_router
 from app.services.caption_processor import replace_contact_info
 from app.services.commission import calculate_anhome_commission
-from app.services.facebook_graph_api import extract_messenger_events, send_page_message
-from app.services.llm_provider import ManualInterventionRequired
 from app.services.golden_hours import format_golden_hours, next_golden_slot
 from app.services.group_router import (
     detect_source_zone,
@@ -65,40 +57,52 @@ from app.services.group_router import (
     select_target_groups_for_zone,
     summarize_group_buckets,
 )
+from app.services.novnc_proxy import router as novnc_router
 from app.services.room_matcher import extract_address_line, parse_budget_vnd
 from app.services.zalo_group_config import load_source_groups, source_group_key
-from app.workers.browser_manager import DEFAULT_PLATFORM_URLS, browser_manager, update_platform_status
-from app.workers.facebook_worker import _find_matching_rooms, _upsert_lead_from_consultation
-from app.workers.nhatrovn_worker import format_guide_message_for_customer, record_commission_for_lead
+from app.workers.browser_manager import (
+    DEFAULT_PLATFORM_URLS,
+    browser_manager,
+    update_platform_status,
+)
+from app.workers.nhatrovn_worker import (
+    format_guide_message_for_customer,
+    record_commission_for_lead,
+)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "web" / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
-if not logging.getLogger().handlers:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
 logger = logging.getLogger(__name__)
+_STARTED_AT = time.monotonic()
+
+
+def configure_logging() -> RotatingFileHandler:
+    log_dir = settings.data_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    logging.basicConfig(level=logging.INFO, format=fmt)
+    handler = RotatingFileHandler(log_dir / "bot.log", maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(fmt))
+    logging.getLogger().addHandler(handler)
+    return handler
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if (settings.in_docker or settings.public_base_url) and not settings.dashboard_admin_password:
-        raise RuntimeError("DASHBOARD_ADMIN_PASSWORD is required for cloud deployments.")
-    await restore_state_from_hf()
-    await init_db()
-    bot_scheduler.start()
+    if settings.requires_admin_password and not settings.dashboard_admin_password:
+        raise RuntimeError("DASHBOARD_ADMIN_PASSWORD is required in Docker or on a non-loopback host.")
+    handler = configure_logging()
     try:
-        yield
-    finally:
-        bot_scheduler.shutdown()
+        await init_db()
+        bot_scheduler.start()
         try:
-            await browser_manager.close_all()
+            yield
         finally:
-            try:
-                await backup_state_to_hf()
-            except StateSyncError:
-                logger.error("Final encrypted cloud backup failed. Local state has been preserved.")
+            bot_scheduler.shutdown()
+            await browser_manager.close_all()
+    finally:
+        logging.getLogger().removeHandler(handler)
+        handler.close()
 
 
 app = FastAPI(title="Anhome CTV Automation & Chatbot", lifespan=lifespan)
@@ -139,16 +143,6 @@ async def logout():
     response = RedirectResponse("/login" if settings.dashboard_admin_password else "/", 303)
     response.delete_cookie(COOKIE, httponly=True, samesite="lax")
     return response
-
-
-@app.post("/api/cloud/backup-now")
-async def backup_cloud_now():
-    if not cloud_state_configured():
-        raise HTTPException(409, "Chưa cấu hình đủ thông tin sao lưu Cloud.")
-    try:
-        return await backup_state_to_hf()
-    except StateSyncError:
-        raise HTTPException(502, "Không sao lưu được Cloud. Kiểm tra cấu hình và quyền Dataset.") from None
 
 
 def _format_vnd(amount: int) -> str:
@@ -225,7 +219,6 @@ async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
     room_count = len(all_rooms)
     rooms_by_id = {r.id: r for r in all_rooms}
 
-    source_groups_text = "\n".join(json.loads(cfg.source_fb_groups_json or "[]")) if cfg else ""
     target_urls = json.loads(cfg.target_fb_groups_json or "[]") if cfg else []
     group_meta = load_group_meta(cfg.target_fb_group_meta_json if cfg else "{}")
     target_groups_text = format_target_group_lines(target_urls, group_meta)
@@ -254,7 +247,6 @@ async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
             "total_tax": total_tax,
             "total_net": total_net,
             "room_count": room_count,
-            "source_groups_text": source_groups_text,
             "target_groups_text": target_groups_text,
             "group_summary": group_summary,
             "source_zalo_groups": source_zalo_groups,
@@ -262,14 +254,24 @@ async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
             "golden_hours_text": golden_hours_text,
             "admin_auth_enabled": bool(settings.dashboard_admin_password),
             "novnc_enabled": settings.novnc_enabled,
-            "cloud_configured": cloud_state_configured(),
         },
     )
 
 
 @app.get("/api/health")
-async def health():
-    return {"status": "ok", "service": "anhome-ctv-bot"}
+async def health(db: Annotated[AsyncSession, Depends(get_db)]):
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    posted = await db.scalar(select(func.count(PostQueue.id)).where(
+        PostQueue.status == "posted", PostQueue.posted_at >= today, PostQueue.posted_at < today + timedelta(days=1),
+    ))
+    limit = await db.scalar(select(BotSettings.max_posts_per_day).where(BotSettings.id == 1))
+    return {
+        "status": "ok", "service": "anhome-ctv-bot",
+        "uptime_seconds": int(time.monotonic() - _STARTED_AT),
+        "scheduler_running": bot_scheduler.scheduler.running,
+        "active_browsers": browser_manager.active_count(),
+        "posted_today": posted or 0, "max_posts_per_day": limit or 0,
+    }
 
 
 @app.post("/api/emergency-pause")
@@ -350,7 +352,6 @@ async def save_settings(
     ctv_name: str = Form(""),
     ctv_phone: str = Form(""),
     coordinator_zalo_name: str = Form(""),
-    source_fb_groups: str = Form(""),
     target_fb_groups: str = Form(""),
     golden_hours: str = Form("06:30, 11:45, 20:45, 00:00"),
     fb_browser_channel: Literal["chrome", "msedge", "chromium"] = Form("chrome"),
@@ -365,8 +366,6 @@ async def save_settings(
     openai_base_url: str = Form(""),
     openai_api_key: str = Form(""),
     openai_model: str = Form("gpt-4o-mini"),
-    fb_verify_token: str = Form("anhome_ctv_verify"),
-    fb_page_access_token: str = Form(""),
     db: AsyncSession = Depends(get_db),
 ):
     cfg = await db.get(BotSettings, 1)
@@ -378,10 +377,6 @@ async def save_settings(
     cfg.coordinator_zalo_name = coordinator_zalo_name.strip()
     cfg.fb_browser_channel = fb_browser_channel
     cfg.rental_trigger_keywords = rental_trigger_keywords.strip()
-    cfg.source_fb_groups_json = json.dumps(
-        [line.strip() for line in source_fb_groups.splitlines() if line.strip()],
-        ensure_ascii=False,
-    )
     parsed_target_urls, updated_group_meta = parse_target_group_lines(
         target_fb_groups,
         existing_meta=load_group_meta(cfg.target_fb_group_meta_json),
@@ -400,10 +395,6 @@ async def save_settings(
     if openai_api_key.strip():
         cfg.openai_api_key = openai_api_key.strip()
     cfg.openai_model = openai_model.strip() or "gpt-4o-mini"
-    cfg.fb_verify_token = fb_verify_token.strip() or "anhome_ctv_verify"
-    if fb_page_access_token.strip():
-        cfg.fb_page_access_token = fb_page_access_token.strip()
-
     await db.commit()
     return RedirectResponse(url="/#settings", status_code=303)
 
@@ -717,120 +708,6 @@ async def delete_post(post_id: int, db: AsyncSession = Depends(get_db)):
             await db.delete(room)
     await db.commit()
     return RedirectResponse(url="/#posts", status_code=303)
-
-
-@app.get("/webhook/facebook")
-async def verify_facebook_webhook(
-    hub_mode: str = Query("", alias="hub.mode"),
-    hub_verify_token: str = Query("", alias="hub.verify_token"),
-    hub_challenge: str = Query("", alias="hub.challenge"),
-    db: AsyncSession = Depends(get_db),
-):
-    """Official Meta Messenger Webhook verification endpoint."""
-    cfg = await db.get(BotSettings, 1)
-    expected = cfg.fb_verify_token if cfg else "anhome_ctv_verify"
-    if hub_mode == "subscribe" and hub_verify_token == expected:
-        return PlainTextResponse(content=hub_challenge, status_code=200)
-    raise HTTPException(status_code=403, detail="Invalid Facebook webhook verify token")
-
-
-@app.post("/webhook/facebook")
-async def receive_facebook_webhook(request: Request, db: AsyncSession = Depends(get_db)):
-    """Receive incoming Facebook Fanpage Messenger messages via Official Meta API."""
-    payload = await request.json()
-    events = extract_messenger_events(payload)
-    if not events:
-        return {"status": "ignored", "processed": 0}
-
-    cfg = await db.get(BotSettings, 1)
-    if cfg is None or cfg.emergency_paused:
-        return {"status": "paused", "processed": 0}
-
-    llm = build_llm_service(cfg)
-    processed = 0
-
-    for event in events:
-        conv = (
-            await db.execute(
-                select(Conversation).where(
-                    Conversation.channel == "fb_fanpage",
-                    Conversation.external_user_id == event.sender_id,
-                )
-            )
-        ).scalar_one_or_none()
-        if conv is None:
-            conv = Conversation(
-                channel="fb_fanpage",
-                external_user_id=event.sender_id,
-                customer_name=f"Khách Fanpage ({event.sender_id[-4:]})",
-            )
-            db.add(conv)
-            await db.flush()
-
-        fingerprint = f"fb_mid:{event.mid}" if event.mid else None
-        if fingerprint:
-            already = await db.scalar(
-                select(Message).where(
-                    Message.conversation_id == conv.id,
-                    Message.source_fingerprint == fingerprint,
-                ).limit(1)
-            )
-            if already is not None:
-                continue
-
-        db.add(
-            Message(
-                conversation_id=conv.id,
-                role="user",
-                content=event.text,
-                source_fingerprint=fingerprint,
-            )
-        )
-        conv.last_message_at = datetime.now()
-        await db.flush()
-
-        if conv.bot_paused:
-            await db.commit()
-            continue
-
-        history_rows = (
-            await db.execute(
-                select(Message)
-                .where(Message.conversation_id == conv.id)
-                .order_by(Message.created_at.asc())
-            )
-        ).scalars().all()
-        history = [{"role": m.role, "content": m.content} for m in history_rows[-8:]]
-        rooms = await _find_matching_rooms(db, query_text=event.text)
-
-        try:
-            result = await llm.consult_customer(history, rooms, event.text)
-        except ManualInterventionRequired as exc:
-            await update_platform_status(db, "muse_web", "needs_attention", str(exc))
-            continue
-        except (TimeoutError, RuntimeError, OSError) as exc:
-            logger.warning("[Webhook] Muse consult failed (%s): %s", type(exc).__name__, exc)
-            await db.rollback()
-            continue
-        if result.needs_human_handoff:
-            conv.bot_paused = True
-            conv.handoff_reason = result.handoff_reason or "AI yêu cầu người thật tiếp quản"
-            await db.commit()
-            processed += 1
-            continue
-
-        for reply in result.reply_messages:
-            if cfg.fb_page_access_token:
-                await send_page_message(cfg.fb_page_access_token, event.sender_id, reply)
-            db.add(Message(conversation_id=conv.id, role="assistant", content=reply))
-
-        if result.extracted_phone:
-            await _upsert_lead_from_consultation(db, cfg, conv, result)
-
-        await db.commit()
-        processed += 1
-
-    return {"status": "ok", "processed": processed}
 
 
 @app.post("/api/conversations/clear")

@@ -6,8 +6,12 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from app.services.phongtro_club import (
+    TIER_RANK,
+    canonical_fb_group_key,
+    get_phongtro_club_entry,
+)
 from app.services.room_matcher import strip_vn_accents
-
 
 NUMERIC_GROUP_SLUG_RE = re.compile(r"/groups/(\d+)(?:/|\?|$)", re.IGNORECASE)
 READABLE_GROUP_SLUG_RE = re.compile(r"/groups/([^/?#]+)", re.IGNORECASE)
@@ -211,6 +215,15 @@ DISTRICT_MATCH_TOKENS = (
     "long bien",
     "my dinh",
     "hoa lac",
+    "hoc mon",
+    "cu chi",
+    "can gio",
+    "ben cat",
+    "tan uyen",
+    "hoan kiem",
+    "bac tu liem",
+    "nam tu liem",
+    "gia lam",
 )
 
 
@@ -219,6 +232,7 @@ class TargetGroupInfo:
     url: str
     name: str
     bucket: str  # thu_duc_binh_duong | sai_gon | ha_noi | other_province | generic | unknown
+    tier: str = "regular"
 
 
 def _normalize_for_match(text: str) -> str:
@@ -272,15 +286,6 @@ def clean_scraped_group_title(raw_title: str) -> str:
     return "" if strip_vn_accents(title).rstrip(".!…") in FACEBOOK_UI_TITLES else title
 
 
-def _canonical_fb_group_key(url: str) -> str:
-    cleaned = (url or "").strip()
-    if "facebook.com/groups/" in cleaned.lower():
-        m = READABLE_GROUP_SLUG_RE.search(cleaned)
-        if m:
-            return f"fb_group:{m.group(1).strip().lower()}"
-    return cleaned.rstrip("/").lower()
-
-
 def parse_target_group_lines(
     raw_text: str, existing_meta: dict[str, str] | None = None
 ) -> tuple[list[str], dict[str, str]]:
@@ -295,7 +300,7 @@ def parse_target_group_lines(
     canonical_meta: dict[str, str] = {}
     for k, v in meta.items():
         if v:
-            canonical_meta[_canonical_fb_group_key(k)] = v
+            canonical_meta[canonical_fb_group_key(k)] = v
 
     seen_keys: dict[str, str] = {}
 
@@ -313,7 +318,7 @@ def parse_target_group_lines(
         if not url.lower().startswith(("http://", "https://")):
             continue
 
-        key = _canonical_fb_group_key(url)
+        key = canonical_fb_group_key(url)
         if key in seen_keys:
             existing_url = seen_keys[key]
             if name:
@@ -342,23 +347,25 @@ def format_target_group_lines(urls: list[str], meta: dict[str, str] | None = Non
 
 def classify_fb_group(url: str, name: str = "") -> TargetGroupInfo:
     """Classify a Facebook group into its geographic bucket."""
-    clean_name = clean_scraped_group_title(name)
-    if name.strip() and not clean_name:
-        return TargetGroupInfo(url=url, name="", bucket="unknown")
-    effective_label = clean_name or extract_readable_slug(url)
-    if not effective_label:
-        return TargetGroupInfo(url=url, name="", bucket="unknown")
-
-    norm = _normalize_for_match(effective_label)
-    if _contains_any(norm, THU_DUC_BINH_DUONG_KEYWORDS):
-        return TargetGroupInfo(url=url, name=clean_name or effective_label, bucket="thu_duc_binh_duong")
-    if _contains_any(norm, HA_NOI_KEYWORDS, HA_NOI_WHOLE_WORDS):
-        return TargetGroupInfo(url=url, name=clean_name or effective_label, bucket="ha_noi")
-    if _contains_any(norm, SAI_GON_KEYWORDS, SAI_GON_WHOLE_WORDS):
-        return TargetGroupInfo(url=url, name=clean_name or effective_label, bucket="sai_gon")
-    if _contains_any(norm, OTHER_PROVINCE_KEYWORDS):
-        return TargetGroupInfo(url=url, name=clean_name or effective_label, bucket="other_province")
-    return TargetGroupInfo(url=url, name=clean_name or effective_label, bucket="generic")
+    entry = get_phongtro_club_entry(url)
+    tier = entry["type"] if entry else "regular"
+    label = clean_scraped_group_title(name) or (entry["name"] if entry else "")
+    if not label and not name.strip():
+        label = extract_readable_slug(url)
+    norm = _normalize_for_match(label)
+    if not label:
+        bucket = "unknown"
+    elif _contains_any(norm, THU_DUC_BINH_DUONG_KEYWORDS):
+        bucket = "thu_duc_binh_duong"
+    elif _contains_any(norm, HA_NOI_KEYWORDS, HA_NOI_WHOLE_WORDS):
+        bucket = "ha_noi"
+    elif _contains_any(norm, SAI_GON_KEYWORDS, SAI_GON_WHOLE_WORDS):
+        bucket = "sai_gon"
+    elif _contains_any(norm, OTHER_PROVINCE_KEYWORDS):
+        bucket = "other_province"
+    else:
+        bucket = "generic"
+    return TargetGroupInfo(url=url, name=label, bucket=bucket, tier=tier)
 
 
 def detect_source_zone(caption: str = "", region: str = "", district: str = "") -> str:
@@ -377,7 +384,7 @@ def detect_source_zone(caption: str = "", region: str = "", district: str = "") 
 
 def _extract_caption_districts(text: str) -> set[str]:
     norm = _normalize_for_match(text)
-    return {tok for tok in DISTRICT_MATCH_TOKENS if tok in norm}
+    return {tok for tok in DISTRICT_MATCH_TOKENS if _contains_any(norm, (tok,))}
 
 
 def select_target_groups_for_zone(
@@ -394,52 +401,30 @@ def select_target_groups_for_zone(
     """Select and prioritize target Facebook groups for the given source zone."""
     meta_map = meta or {}
     infos = [classify_fb_group(url, meta_map.get(url, "")) for url in urls if url.strip()]
-    if zone == "all":
-        return infos[:limit] if limit else infos
-
-    caption_districts = _extract_caption_districts(f"{district} {caption}")
-    tiers: dict[int, list[TargetGroupInfo]] = {0: [], 1: [], 2: [], 3: []}
-
+    allowed = {
+        "sai_gon": {"sai_gon": 1, "thu_duc_binh_duong": 2, "generic": 3},
+        "thu_duc_binh_duong": {"thu_duc_binh_duong": 1},
+        "ha_noi": {"ha_noi": 1, "generic": 3},
+    }.get(zone, {})
+    districts = _extract_caption_districts(f"{district} {caption}")
+    tiers: dict[tuple[int, int], list[TargetGroupInfo]] = {}
     for info in infos:
-        if info.bucket == "unknown":
+        if zone == "all":
+            geo = 0
+        elif info.bucket in allowed:
+            exact = districts and _contains_any(_normalize_for_match(info.name), tuple(districts))
+            geo = 0 if exact else allowed[info.bucket]
+        else:
             continue
-        group_norm = _normalize_for_match(info.name)
-        exact_district_hit = bool(caption_districts and any(d in group_norm for d in caption_districts))
+        tiers.setdefault((TIER_RANK[info.tier], geo), []).append(info)
 
-        if zone == "thu_duc_binh_duong":
-            if info.bucket != "thu_duc_binh_duong":
-                continue
-            tiers[0 if exact_district_hit else 1].append(info)
-        elif zone == "sai_gon":
-            if info.bucket not in ("sai_gon", "thu_duc_binh_duong", "generic"):
-                continue
-            if exact_district_hit:
-                tiers[0].append(info)
-            elif info.bucket == "sai_gon":
-                tiers[1].append(info)
-            elif info.bucket == "thu_duc_binh_duong":
-                tiers[2].append(info)
-            else:
-                tiers[3].append(info)
-        elif zone == "ha_noi":
-            if info.bucket not in ("ha_noi", "generic"):
-                continue
-            if exact_district_hit:
-                tiers[0].append(info)
-            elif info.bucket == "ha_noi":
-                tiers[1].append(info)
-            else:
-                tiers[2].append(info)
-
-    shuffler = rng or random
     ordered: list[TargetGroupInfo] = []
-    for tier_idx in (0, 1, 2, 3):
-        bucket_items = list(tiers[tier_idx])
-        if shuffle_within_tier and len(bucket_items) > 1:
-            shuffler.shuffle(bucket_items)
-        ordered.extend(bucket_items)
-
-    return ordered[:limit] if limit else ordered
+    for key in sorted(tiers):
+        items = tiers[key]
+        if shuffle_within_tier:
+            (rng or random).shuffle(items)
+        ordered.extend(items)
+    return ordered[:limit]
 
 
 def summarize_group_buckets(urls: list[str], meta: dict[str, str] | None = None) -> dict[str, Any]:
@@ -447,6 +432,7 @@ def summarize_group_buckets(urls: list[str], meta: dict[str, str] | None = None)
     infos = [classify_fb_group(url, meta_map.get(url, "")) for url in urls if url.strip()]
     counts = {
         "total": len(infos),
+        **{f"{tier}_count": 0 for tier in TIER_RANK},
         "thu_duc_binh_duong": 0,
         "sai_gon": 0,
         "ha_noi": 0,
@@ -455,6 +441,7 @@ def summarize_group_buckets(urls: list[str], meta: dict[str, str] | None = None)
         "unknown": 0,
     }
     for info in infos:
+        counts[f"{info.tier}_count"] += 1
         counts[info.bucket] = counts.get(info.bucket, 0) + 1
     return {
         **counts,

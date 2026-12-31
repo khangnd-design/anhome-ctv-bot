@@ -77,9 +77,6 @@ async def page():
         "Ninh Kieu",
         "thuê căn hộ",
         "xem phong",
-        "hi",
-        "chào bạn",
-        "chào shop",
         "cho mình xin tt",
         "tư vấn giúp mình",
         "mình quan tâm ạ",
@@ -1921,3 +1918,26 @@ async def test_scan_threads_normalizes_unread_prefix_and_relative_timestamp(inbo
     )
     assert len(found) == 1
     assert found[0]["preview"] == "anh xin thông tin phòng trọ Thủ Đức"
+
+
+async def test_zalo_greeting_never_opens_personal_preview_but_reaches_confirmed_stranger(sessions, page):
+    worker = ZaloWorker(BrowserManager())
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ"])
+    async with sessions() as db:
+        cfg = await db.get(BotSettings, 1)
+        cfg.rental_trigger_keywords = "hi, alo, anh ơi"
+        preview = AsyncMock()
+        preview.evaluate.return_value = [
+            {"name": "Lan", "preview": "anh ơi", "has_unread": True, "center_x": 80, "center_y": 200}
+        ]
+        assert await worker._process_candidates_in_current_view(preview, db, cfg, llm, {}) == 0
+        preview.mouse.click.assert_not_awaited()
+        await page.set_content('''<header><span class="header-title">Lan</span><span id="badge"></span></header>
+            <div style="position:absolute;left:440px;top:250px">anh ơi</div>
+            <div id="richInput" contenteditable="true"></div>''')
+        assert await worker._handle_open_chat(page, db, cfg, llm, {}) == 0
+        llm.consult_customer.assert_not_awaited()
+        await page.locator('#badge').evaluate("el => el.textContent = 'NGƯỜI LẠ'")
+        assert await worker._handle_open_chat(page, db, cfg, llm, {}) == 1
+        llm.consult_customer.assert_awaited_once()

@@ -626,7 +626,9 @@ class ZaloWorker:
                 return 0
             if not latest_text:
                 latest_text = "[Khách gửi ảnh căn phòng / ảnh chụp màn hình bài đăng]"
-        elif not latest_text or not is_rental_inquiry(latest_text, is_existing_customer=conv is not None, cfg=cfg):
+        elif not latest_text or (image_count and not is_rental_inquiry(
+            latest_text, is_existing_customer=conv is not None, cfg=cfg, is_non_friend=stranger,
+        )):
             return 0
 
         if is_stranger_view:

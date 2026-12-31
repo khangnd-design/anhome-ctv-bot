@@ -28,6 +28,8 @@ facebook_group:
   post_article: "div[role='article']"
   post_text: "div[data-ad-preview='message'], div[dir='auto']"
   post_images: "img[src*='scontent']"
+  join_group_button: "div[role='button']:has-text('Tham gia nhóm'), button:has-text('Tham gia nhóm'), div[role='button']:has-text('Join group'), button:has-text('Join group')"
+  pending_join_indicator: "div[role='button']:has-text('Hủy yêu cầu'), div[role='button']:has-text('Đang chờ duyệt'), div[role='button']:has-text('Cancel request'), div[role='button']:has-text('Pending'), button:has-text('Hủy yêu cầu'), button:has-text('Đang chờ duyệt'), button:has-text('Cancel request'), button:has-text('Pending')"
   composer_trigger: "div[role='button']:has-text('Bạn viết gì đi'), div[role='button']:has-text('Write something')"
   composer_textbox: "div[role='dialog'] div[contenteditable='true'][role='textbox']"
   composer_photo_input: "div[role='dialog'] input[type='file'][accept*='image']"

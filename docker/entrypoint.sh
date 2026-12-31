@@ -40,8 +40,8 @@ if [[ "${NOVNC_ENABLED:-1}" =~ ^(1|true|True)$ ]]; then
     children+=("$!")
 fi
 
-uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-7860}" \
-    --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 90 &
+uvicorn app.main:app --host 0.0.0.0 --port "${APP_PORT:-8000}" \
+    --no-proxy-headers --timeout-graceful-shutdown 90 &
 app_pid="$!"
 status=0
 wait "$app_pid" || status="$?"

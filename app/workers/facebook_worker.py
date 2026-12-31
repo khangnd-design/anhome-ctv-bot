@@ -6,7 +6,7 @@ import json
 import logging
 import random
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -20,8 +20,17 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db.models import BotSettings, Conversation, Lead, Message, MessengerThreadScan, PlatformStatus, PostQueue, Room
-from app.services.caption_processor import create_unique_image_variant, replace_contact_info
+from app.db.models import (
+    BotSettings,
+    Conversation,
+    Lead,
+    Message,
+    MessengerThreadScan,
+    PlatformStatus,
+    PostQueue,
+    Room,
+)
+from app.services.caption_processor import create_unique_image_variant
 from app.services.group_router import (
     classify_fb_group,
     clean_scraped_group_title,
@@ -29,11 +38,16 @@ from app.services.group_router import (
     summarize_group_buckets,
 )
 from app.services.llm_provider import LLMService, ManualInterventionRequired
-from app.services.room_context import get_passive_room_context
 from app.services.rental_trigger import matches_rental_trigger, split_trigger_keywords
+from app.services.room_context import get_passive_room_context
 from app.services.room_matcher import rank_matching_rooms
 from app.workers.browser_manager import BrowserManager, update_platform_status
-from app.workers.messenger_dom import FIND_REQUEST_ACCEPT, READ_PROFILE_RELATIONSHIP, READ_THREAD, SCAN_THREADS
+from app.workers.messenger_dom import (
+    FIND_REQUEST_ACCEPT,
+    READ_PROFILE_RELATIONSHIP,
+    READ_THREAD,
+    SCAN_THREADS,
+)
 
 logger = logging.getLogger(__name__)
 MESSENGER_URL = re.compile(r"https://(?:web\.|www\.)?facebook\.com/messages/.*", re.IGNORECASE)
@@ -114,105 +128,26 @@ async def _find_matching_rooms(
     return rank_matching_rooms(rooms, query_text=query_text, area=area, budget_vnd=budget_vnd)
 
 
+MAX_AUTO_JOINS_PER_DAY = 6
+
+
 class FacebookWorker:
     def __init__(self, manager: BrowserManager) -> None:
         self.manager = manager
         self._publish_lock = asyncio.Lock()
+        self._auto_join_history: list[date] = []
         self._profile_relationship_cache: dict[tuple[str, str], tuple[bool, float]] = {}
 
-    async def scrape_source_groups(self, session: AsyncSession, llm: LLMService) -> int:
-        cfg = await session.get(BotSettings, 1)
-        if cfg is None or cfg.emergency_paused:
-            return 0
+    def _can_auto_join_today(self) -> bool:
+        return self._auto_join_history.count(date.today()) < MAX_AUTO_JOINS_PER_DAY
 
-        source_groups: list[str] = json.loads(cfg.source_fb_groups_json or "[]")
-        target_groups: list[str] = json.loads(cfg.target_fb_groups_json or "[]")
-        if not source_groups:
-            return 0
+    def _record_auto_join(self) -> None:
+        today = date.today()
+        self._auto_join_history = [d for d in self._auto_join_history if d == today]
+        self._auto_join_history.append(today)
 
-        selectors = settings.load_selectors().get("facebook_group", {})
-        created_rooms = 0
-
-        for group_url in source_groups:
-            page = await self.manager.get_page("facebook", group_url)
-            if await self.manager.detect_login_wall(page, selectors.get("login_wall_indicators", [])):
-                await update_platform_status(
-                    session, "facebook", "needs_attention", "Facebook yêu cầu đăng nhập lại hoặc checkpoint."
-                )
-                return created_rooms
-
-            await update_platform_status(session, "facebook", "ready", "Đang kết nối Facebook ổn định")
-            articles = page.locator(selectors.get("post_article", "div[role='article']"))
-            count = min(await articles.count(), 8)
-
-            for idx in range(count):
-                article = articles.nth(idx)
-                try:
-                    raw_text = (await article.inner_text()).strip()
-                except Exception:
-                    continue
-                if len(raw_text) < 40:
-                    continue
-
-                post_id = hashlib.sha256(f"{group_url}:{raw_text[:200]}".encode("utf-8")).hexdigest()[:24]
-                existing = (
-                    await session.execute(select(Room).where(Room.source_post_id == post_id))
-                ).scalar_one_or_none()
-                if existing is not None:
-                    continue
-
-                try:
-                    parsed = await llm.parse_and_spin_room(
-                        raw_text,
-                        cfg.ctv_phone,
-                        ctv_name=cfg.ctv_name,
-                        replace_name=cfg.auto_replace_contact_name,
-                    )
-                except ManualInterventionRequired as exc:
-                    await update_platform_status(session, "muse_web", "needs_attention", str(exc))
-                    return created_rooms
-                except Exception:
-                    parsed_caption = replace_contact_info(
-                        raw_text,
-                        cfg.ctv_phone,
-                        ctv_name=cfg.ctv_name,
-                        replace_name=cfg.auto_replace_contact_name,
-                    )
-                    parsed = None
-                else:
-                    parsed_caption = parsed.spun_caption
-
-                room = Room(
-                    source_post_id=post_id,
-                    source_group_url=group_url,
-                    region=parsed.region if parsed else "Hồ Chí Minh",
-                    district=parsed.district if parsed else "",
-                    price_vnd=parsed.price_vnd if parsed else 0,
-                    raw_caption=raw_text,
-                    spun_caption=parsed_caption,
-                    image_paths_json="[]",
-                    amenities_json=json.dumps(parsed.amenities if parsed else [], ensure_ascii=False),
-                )
-                session.add(room)
-                await session.flush()
-                created_rooms += 1
-
-                # Queue posts for each target group with randomized stagger
-                delay_min = 0
-                for target_url in target_groups:
-                    delay_min += random.randint(cfg.min_delay_minutes, max(cfg.min_delay_minutes, cfg.max_delay_minutes))
-                    queue_item = PostQueue(
-                        room_id=room.id,
-                        target_group_url=target_url,
-                        caption_to_post=parsed_caption,
-                        image_paths_json=room.image_paths_json,
-                        scheduled_at=datetime.now() + timedelta(minutes=delay_min),
-                        status="approved" if cfg.auto_post_groups else "pending_approval",
-                    )
-                    session.add(queue_item)
-
-            await session.commit()
-        return created_rooms
+    def is_busy(self) -> bool:
+        return self._publish_lock.locked()
 
     async def publish_due_posts(self, session: AsyncSession) -> int:
         async with self._publish_lock:
@@ -401,6 +336,13 @@ class FacebookWorker:
             await update_platform_status(session, "facebook", "needs_attention", message)
             return False, message
 
+        async def defer_join(message: str) -> tuple[bool, str]:
+            due_item.status = "approved"
+            due_item.scheduled_at = datetime.now() + timedelta(hours=24)
+            due_item.error_message = message
+            await session.commit()
+            return False, message
+
         step = "mở nhóm"
         try:
             target = GROUP_URL.fullmatch(due_item.target_group_url)
@@ -415,6 +357,72 @@ class FacebookWorker:
                 raise ValueError("Trang đang mở không khớp với nhóm đích. Kiểm tra liên kết nhóm.")
             report["group_verified"] = True
 
+            step = "mở trình soạn bài"
+            trigger = page.locator(selectors["composer_trigger"])
+            if dry_run:
+                # Only a known composer opener is clickable, even if a selector is misconfigured.
+                opener = re.compile(r"^(Bạn viết gì đi|Write something)[. …]*$", re.IGNORECASE)
+                trigger = trigger.and_(page.get_by_role("button", name=opener))
+            trigger = trigger.filter(visible=True)
+            try:
+                await trigger.first.wait_for(state="visible", timeout=3000)
+            except PlaywrightTimeout:
+                if await blocked():
+                    return await request_login()
+                # Ignore suggestions embedded in posts and unrelated dialogs.
+                controls = page.locator('button:visible, [role="button"]:visible').and_(
+                    page.locator(':not([role="article"] *, article *, [role="dialog"] *, [role="feed"] *)')
+                )
+                pending = controls.and_(page.locator(selectors["pending_join_indicator"]))
+                join = controls.and_(page.locator(selectors["join_group_button"])).and_(
+                    page.get_by_role("button", name=re.compile(r"^(Tham gia nhóm|Join group)$", re.IGNORECASE))
+                )
+                await session.refresh(cfg)
+                await session.refresh(due_item)
+                platform = await session.get(PlatformStatus, "facebook", populate_existing=True)
+                current = GROUP_URL.fullmatch(page.url)
+                updated = GROUP_URL.fullmatch(due_item.target_group_url)
+                if (not current or not updated or current[1].lower() != target[1].lower()
+                        or updated[1].lower() != target[1].lower()):
+                    return failure("Trang đang mở không khớp với nhóm đích.")
+                if (cfg.emergency_paused or due_item.posted_at
+                        or due_item.status not in {"approved", "pending_approval", "failed"}
+                        or (require_auto_post and (not cfg.auto_post_groups or due_item.status != "approved"))
+                        or (not dry_run and platform and platform.status == "needs_attention")):
+                    return failure("Đã dừng trước khi tham gia nhóm.")
+                if await pending.first.is_visible():
+                    if dry_run:
+                        return failure("Đang chờ admin nhóm duyệt tham gia. Chưa thể đăng bài.")
+                    return await defer_join("Đang chờ admin nhóm duyệt tham gia — đã dời lịch +24h.")
+                if not await trigger.count() and await join.count() == 1:
+                    if dry_run:
+                        return failure("Chưa tham gia nhóm này (chế độ test không tự bấm Tham gia nhóm).")
+                    if not self._can_auto_join_today():
+                        return await defer_join(
+                            f"Đã đạt giới hạn tự tham gia nhóm hôm nay ({MAX_AUTO_JOINS_PER_DAY} nhóm/ngày) — dời lịch +24h."
+                        )
+                    if await blocked():
+                        return await request_login()
+                    if await page.locator('div[role="dialog"]:visible').count():
+                        return failure("Có hộp thoại đang mở. Đã dừng trước khi tham gia nhóm.")
+                    current = GROUP_URL.fullmatch(page.url)
+                    if not current or current[1].lower() != target[1].lower():
+                        return failure("Đã chuyển khỏi nhóm đích. Đã dừng tham gia nhóm.")
+                    step = "tham gia nhóm"
+                    await join.click(timeout=5000)
+                    self._record_auto_join()
+                    await asyncio.sleep(1)
+                    if await blocked():
+                        return await request_login()
+                    if await page.locator('div[role="dialog"]:visible').count():
+                        try:
+                            await page.keyboard.press("Escape")
+                        except PlaywrightError as exc:
+                            logger.warning("Could not close group questions (%s)", type(exc).__name__)
+                    await session.refresh(due_item)
+                    if due_item.status in {"posted", "skipped"} or due_item.posted_at:
+                        return failure("Bài đã được xử lý trong lúc tham gia nhóm.")
+                    return await defer_join("Đã bấm Tham gia nhóm — dời lịch đăng sau 24h.")
             step = "chuẩn bị ảnh"
             variant_paths = []
             image_paths = json.loads(due_item.image_paths_json or "[]")
@@ -433,11 +441,6 @@ class FacebookWorker:
                 raise FileNotFoundError("Không tìm thấy ảnh đã đính kèm.")
 
             step = "mở trình soạn bài"
-            trigger = page.locator(selectors["composer_trigger"])
-            if dry_run:
-                # Only a known composer opener is clickable, even if a selector is misconfigured.
-                opener = re.compile(r"^(Bạn viết gì đi|Write something)[. …]*$", re.IGNORECASE)
-                trigger = trigger.and_(page.get_by_role("button", name=opener))
             await trigger.first.click(timeout=10000)
             report["composer_trigger"] = True
             if await blocked():

@@ -1,49 +1,56 @@
----
-title: Anhome CTV Console
-emoji: 🏠
-colorFrom: green
-colorTo: gray
-sdk: docker
-app_port: 7860
----
+# Anhome CTV rental assistant
 
-# Anhome / Nhatrovn CTV Automation & AI Chatbot
+Run one FastAPI process on a Windows VPS or a Linux VPS with Docker. The dashboard, background jobs, SQLite database and Playwright browser profiles share one working directory. Start with [the VPS setup guide](docs/VPS_SETUP.md) for unattended operation, remote access and recovery.
 
-Local Windows end-to-end automation and AI consultation console built for **Anhome / Nhatrovn.vn** rental collaborators (CTV) across Ho Chi Minh City, Hanoi, Binh Duong, Can Tho, and Da Nang.
+## Windows quick start
 
-## Core Capabilities
-
-1. **Step 1 — Source Group Scraping & Safe Group Posting**
-   - Scrapes room listings from source Facebook groups, deduplicates into a local SQLite inventory, replaces contact phone numbers and `zalo.me` links with the CTV's phone number, lightly spins captions via AI, generates unique image hashes (EXIF strip + micro-crop), and posts to target rental groups with randomized delays (15–45 min) and daily limits.
-2. **Step 1B & 2 — Multi-Channel AI Consultation & Lead Submission**
-   - Monitors personal Facebook Messenger and Zalo Web via persistent Playwright browser profiles.
-   - Uses **Muse Web UI** (default, via dedicated persistent browser tab with serialized `asyncio.Lock` queue) — with optional fallback to local Ollama or any OpenAI-compatible API — to consult renters naturally, extract phone numbers and viewing schedules, and hand off edge cases to a human operator.
-   - Submits approved leads to the **Nhatrovn.vn** CTV web portal and notifies the coordinator on Zalo Web.
-3. **Step 3 — Viewing Outcome Sync, Follow-up & Commission Tracking**
-   - Syncs viewing outcomes from Nhatrovn.vn, schedules polite post-viewing follow-up messages with alternative room suggestions when a customer has not closed, and calculates weekly Wednesday payouts using the official Anhome tiered commission table (10% PIT deduction, 09:00 AM Wednesday cutoff, contracts ≥ 6 months).
-4. **Safety & Human-in-the-Loop Controls**
-   - Defaults to **Safe Mode** (manual approval on the Web Dashboard) for group posting, Nhatrovn submission, coordinator alerts, and follow-ups, with per-step toggles and an Emergency Pause button.
-   - Never bypasses login walls or CAPTCHAs; pauses and notifies the operator on the Dashboard to resolve manually in the browser window.
-
-## Quick Start (Windows)
+Use Python 3.11 and a dedicated Windows account. Run these commands in PowerShell from the project folder.
 
 ```powershell
-cd "D:\GEMINI folder\anhome-ctv-bot"
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-playwright install chromium
-copy .env.example .env
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+.\start.bat
 ```
 
-Then open **http://127.0.0.1:8000** in your browser:
-1. Go to **Settings**, enter your CTV phone number, coordinator Zalo name, source/target Facebook groups, and Muse Web URL.
-2. Click **Open login browser** for `MUSE_WEB`, `FACEBOOK`, `ZALO`, and `NHATROVN` to sign in once and persist your browser profiles under `data/browser_profiles/`.
-3. Adjust any website DOM selectors in `config/selectors.yaml` if needed without modifying Python code.
+The first launch creates `.venv`, installs the dependencies and downloads Chromium. Open [the dashboard](http://127.0.0.1:8000/) on the same machine. The default listener is `127.0.0.1:8000`. Set `DASHBOARD_ADMIN_PASSWORD` before using a non-loopback address. A password is optional on loopback outside Docker.
 
-## Running Tests
+For unattended operation, stop the first process and run `.\start_vps.bat` under the same account. It restarts an abnormal exit after five seconds. Run only one instance per data directory, including during upgrades.
+
+## Linux with Docker
+
+Create `.env` from `.env.example`, set a strong admin password and make `./data` writable by UID 1000. Run `docker compose up -d --build`. Compose binds port 8000 to the host loopback interface. Use an SSH tunnel to sign in and open `/vnc/` for interactive browser access. Keep ports 5900 and 6080 private.
+
+## Operator workflow
+
+1. Check the emergency pause and automation switches before signing in. An existing database retains its settings and approved work. Open the login windows for Zalo, Facebook, Muse Web and Nhatrovn as needed. Complete QR codes and security checks manually.
+2. Configure your contact details and destination Facebook groups in Settings. Import from [selected Zalo groups](docs/ZALO_GROUP_SCRAPER.md) or add a caption, address and multiple JPEG, PNG or WebP photos manually. Check the inferred price, address, photos and destination groups. Clear the all-matching-groups checkbox to specify a count.
+3. Review the queue. The dry run under the secondary actions menu opens the composer and prepares images and text. It stops before submission. Disable automatic posting first to prevent a scheduled post during review. Immediate publishing and scheduled approval are separate actions with real effects.
+4. For customer inquiries, the bot ranks available rooms by location and budget. A verified Zalo stranger can send up to two recent room photos or screenshots for a consultation. Muse Web can receive those images. Review your permissions before processing customer information. Greetings alone do not qualify an unverified Zalo inbox preview. Personal Messenger excludes friends and group conversations.
+5. Review contact details, exact location and viewing time before approving a lead. Enable portal submission, coordinator notifications or follow-ups only when ready. Review viewing outcomes and commissions in the dashboard.
+
+## One-time Facebook group sync
+
+Stop the bot and its watchdog, back up the database, then run this once from the project root against an initialized database.
 
 ```powershell
-pytest -v
+.\.venv\Scripts\python.exe -m app.services.phongtro_club
+```
+
+The command reads `config/phongtro_club_groups.json` locally. It adds missing FREE groups, keeps existing regular and VIP groups, and schedules eligible destinations in **FREE → regular → VIP** order for each room. Within each tier, district matches come first. Existing out-of-zone posts keep their status and go last. Running it again on unchanged data preserves the schedule. The command never opens Facebook.
+
+When publishing, a missing composer can lead to a real join request. The running worker allows six attempts per calendar day. Restarting it resets that in-memory count. Pending requests, new attempts and the daily cap defer publishing by 24 hours. The bot leaves membership questions unanswered. Dry runs never join or post.
+
+## Operations
+
+- Muse Web is the default provider. Its browser access is serialized across channels. Alternative provider settings are available under the expandable AI section. Website selectors live in `config/selectors.yaml`.
+- `GET /api/health` reports uptime, scheduler state, open browser count and daily post usage. This public check does not verify individual account sessions.
+- Protect `.env` and `data/`. Back up the entire data directory with the app stopped. It contains private messages, login profiles, room photos and the SQLite database. The application rotates `data/logs/bot.log` and removes temporary incoming and variant images older than 48 hours every six hours.
+
+## Verification
+
+Run from the project root after installing the dependencies and Chromium. Tests use local fixtures and simulated external services.
+
+```powershell
+.\.venv\Scripts\python.exe -m compileall -q app tests
+.\.venv\Scripts\python.exe -m pytest -v -W error
 ```
