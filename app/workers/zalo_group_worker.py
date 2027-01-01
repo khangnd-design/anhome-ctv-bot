@@ -619,7 +619,7 @@ class ZaloGroupWorker:
                 try:
                     if page is None:
                         page = await self.manager.get_page("zalo", web.get("url", "https://chat.zalo.me/"))
-                    if await self.manager.detect_login_wall(page, web.get("login_wall_indicators", [])):
+                    if "id.zalo.me" in str(getattr(page, "url", "") or "") or await self.manager.detect_login_wall(page, web.get("login_wall_indicators", [])):
                         await update_platform_status(
                             session, "zalo", "needs_attention", "Zalo cần đăng nhập lại để quét group nguồn."
                         )
@@ -642,7 +642,7 @@ class ZaloGroupWorker:
                                 logger.warning("Không làm mới được Zalo Web (%s)", type(exc).__name__)
                         else:
                             logger.warning("Trang Zalo không hỗ trợ làm mới. Sẽ đọc lại group một lần.")
-                        if await self.manager.detect_login_wall(page, web.get("login_wall_indicators", [])):
+                        if "id.zalo.me" in str(getattr(page, "url", "") or "") or await self.manager.detect_login_wall(page, web.get("login_wall_indicators", [])):
                             await update_platform_status(
                                 session, "zalo", "needs_attention", "Zalo cần đăng nhập lại sau khi làm mới."
                             )
@@ -687,4 +687,12 @@ class ZaloGroupWorker:
                     result["groups"].append(
                         {"name": group["name"], "status": "error", "message": str(exc)[:300], **_counts()}
                     )
+                finally:
+                    if page is not None:
+                        try:
+                            search = page.locator(web.get("search_input", "#contact-search-input")).first
+                            if await search.count():
+                                await search.fill("")
+                        except (PlaywrightError, OSError, TypeError, RuntimeError):
+                            pass
             return result

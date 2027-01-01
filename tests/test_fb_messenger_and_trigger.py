@@ -105,6 +105,8 @@ def test_trigger_config_and_customer_exceptions():
     assert matches("hoa mai", custom_keywords=["  Hòa Mai "])
     assert not matches("ok nha", custom_keywords=[" ", "ok n"])
     assert matches("ok bro", trigger_enabled=False)
+    assert matches("hi", trigger_enabled=False)
+    assert matches("em biết code không?", is_non_friend=True, trigger_enabled=False)
     assert not matches("", trigger_enabled=False)
 
 
@@ -159,6 +161,44 @@ async def test_dashboard_saves_switches_and_custom_terms_without_enabling_auto_p
         assert "Hòa Mai" in cfg.rental_trigger_keywords
 
 
+async def test_zalo_sends_room_images_through_chat_file_input(sessions, page, tmp_path):
+    await page.set_content("""<div class="chat-input">
+        <input type="file" accept="image/*" multiple style="display:none">
+        <div id="richInput" contenteditable="true"></div>
+        <div id="preview"></div>
+    </div><script>
+      window.zaloSent = 0;
+      const input = document.querySelector('input[type=file]');
+      const box = document.querySelector('#richInput');
+      input.addEventListener('change', () => {
+        const holder = document.querySelector('#preview');
+        holder.innerHTML = '';
+        for (let i = 0; i < input.files.length; i++) {
+          const img = document.createElement('img');
+          img.src = 'blob:zalo-' + i; img.width = 100; img.height = 80;
+          holder.appendChild(img);
+        }
+      });
+      box.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const imgs = [...document.querySelectorAll('#preview img')];
+          if (imgs.length) { window.zaloSent += imgs.length; imgs.forEach(i => i.remove()); input.value = ''; }
+        }
+      });
+    </script>""")
+    room_dir = tmp_path / "images" / "rooms" / "1"
+    room_dir.mkdir(parents=True, exist_ok=True)
+    path = room_dir / "zalo.jpg"
+    Image.new("RGB", (640, 480), "orange").save(path, "JPEG")
+    worker = ZaloWorker(BrowserManager())
+    sent = await worker._send_zalo_images(
+        page, settings.load_selectors()["zalo_web"], [str(path)]
+    )
+    assert sent == 1
+    assert await page.evaluate("window.zaloSent") == 1
+
+
 async def test_zalo_uses_the_configured_rental_terms(sessions, page):
     await page.set_content("""<header><span class="header-title">Lan</span><span id="badge"></span></header>
         <div style="position:absolute;left:440px;top:250px">hoa mai</div>
@@ -200,7 +240,8 @@ def thread(key, messages, status=STRANGER, unread='<span aria-label="Chưa đọ
         f"<span>tin nhắn</span>{unread}</a></div>"
         f'<template id="t{key}"><header><h2>Khách {key}</h2><div role="status">{status}</div></header>'
         f'<div role="grid" aria-label="Tin nhắn">{messages}</div>'
-        f'<div role="textbox" contenteditable="true">{draft}</div></template>'
+        f'<form><div class="attach"></div><input type="file" accept="image/*" multiple style="display:none">'
+        f'<div role="textbox" contenteditable="true">{draft}</div></form></template>'
     )
 
 
@@ -234,8 +275,24 @@ class Inbox(BrowserManager):
             history.pushState({},'',a.href);
             const pane = document.querySelector('main');
             pane.innerHTML = document.getElementById('t'+id).innerHTML;
+            const fileInput = pane.querySelector('input[type=file]');
+            if (fileInput) fileInput.onchange = () => {
+              const holder = pane.querySelector('.attach');
+              holder.innerHTML = '';
+              for (let i=0;i<fileInput.files.length;i++) {
+                const img = document.createElement('img');
+                img.src = 'blob:mock-'+id+'-'+i; img.width = 120; img.height = 90;
+                holder.appendChild(img);
+              }
+            };
             pane.querySelector('[role=textbox]').onkeydown = e => {
               if (e.key==='Enter' && !e.shiftKey){e.preventDefault();
+                const attach = [...pane.querySelectorAll('img[src^="blob:"]')];
+                if (attach.length && !e.target.innerText.trim()) {
+                  console.log('sendimg '+id+' '+attach.length);
+                  attach.forEach(i=>i.remove()); if (fileInput) fileInput.value='';
+                  return;
+                }
                 console.log('send '+id+' '+e.target.innerText.trim());e.target.innerText='';}
             };
           });</script>"""
@@ -462,6 +519,65 @@ async def test_scheduler_enforces_facebook_only_flags(sessions, monkeypatch):
             await db.commit()
             await scheduler.job_poll_messages()
             assert poll.await_count == int(enabled and not paused and status == "ready")
+
+
+async def test_scheduler_pauses_muse_polls_when_muse_needs_attention(sessions, monkeypatch):
+    scheduler = BotScheduler()
+    monkeypatch.setattr("app.scheduler.AsyncSessionLocal", sessions)
+    fb_poll = AsyncMock(return_value=0)
+    zalo_poll = AsyncMock(return_value=0)
+    monkeypatch.setattr(scheduler.fb_worker, "poll_messenger_inbox", fb_poll)
+    monkeypatch.setattr(scheduler.zalo_worker, "poll_zalo_messages", zalo_poll)
+    async with sessions() as db:
+        cfg = await db.get(BotSettings, 1)
+        cfg.auto_reply_fb_messenger = True
+        muse = await db.get(PlatformStatus, "muse_web")
+        muse.status = "needs_attention"
+        await db.commit()
+
+        await scheduler.job_poll_messages()
+        fb_poll.assert_not_awaited()
+        zalo_poll.assert_not_awaited()
+
+        muse.status = "ready"
+        await db.commit()
+        await scheduler.job_poll_messages()
+        assert fb_poll.await_count == 1 and zalo_poll.await_count == 1
+
+        muse.status = "needs_attention"
+        cfg.llm_provider = "ollama"
+        await db.commit()
+        await scheduler.job_poll_messages()
+        assert fb_poll.await_count == 2 and zalo_poll.await_count == 2
+
+        cfg.llm_provider = "openai_compatible"
+        cfg.openai_base_url = "http://127.0.0.1:9/v1"
+        await db.commit()
+        await scheduler.job_poll_messages()
+        assert fb_poll.await_count == 3 and zalo_poll.await_count == 3
+
+
+async def test_llm_test_endpoint_tracks_muse_status(client, sessions, monkeypatch):
+    from app.services.llm_provider import ManualInterventionRequired
+
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ"])
+    monkeypatch.setattr("app.main.build_llm_service", lambda cfg: llm)
+    async with sessions() as db:
+        (await db.get(PlatformStatus, "muse_web")).status = "needs_attention"
+        await db.commit()
+
+    response = await client.post("/api/llm/test")
+    assert response.status_code == 200 and response.json()["ok"] is True
+    async with sessions() as db:
+        assert (await db.get(PlatformStatus, "muse_web")).status == "ready"
+
+    llm.consult_customer.side_effect = ManualInterventionRequired("captcha required")
+    response = await client.post("/api/llm/test")
+    assert response.status_code == 502 and response.json()["ok"] is False
+    async with sessions() as db:
+        muse = await db.get(PlatformStatus, "muse_web")
+        assert muse.status == "needs_attention" and muse.message == "captcha required"
 
 
 async def test_unread_dot_recheck_and_message_alignment(inbox, sessions):
@@ -925,14 +1041,14 @@ async def test_messenger_accepts_qualified_locked_requests_and_sends_once(
 @pytest.mark.parametrize("blocked", [
     "spam", "group", "friend", "paused", "fingerprint", "legacy_duplicate",
     "name", "draft", "ambiguous_editor", "message_button", "row_button", "disabled_accept",
-    "existing_spam", "disabled_trigger_spam",
+    "existing_spam",
 ])
 async def test_messenger_never_accepts_ineligible_or_ambiguous_requests(inbox, sessions, blocked):
     import hashlib
 
     status = "4 thành viên<br>" if blocked == "group" else "Friends on Facebook<br>" if blocked == "friend" else ""
     html = locked_request_thread(status=status)
-    if blocked in {"spam", "existing_spam", "disabled_trigger_spam"}:
+    if blocked in {"spam", "existing_spam"}:
         html = html.replace("anh xin thông tin phòng trọ", "quảng cáo nhận quà, ăn cơm chưa bro")
     elif blocked == "name":
         html = html.replace("<h2>Khách 101</h2>", "<h2>Khách khác</h2>")
@@ -959,8 +1075,6 @@ async def test_messenger_never_accepts_ineligible_or_ambiguous_requests(inbox, s
     llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ"])
     async with sessions() as db:
         cfg = await db.get(BotSettings, 1)
-        if blocked == "disabled_trigger_spam":
-            cfg.rental_trigger_enabled = False
         if blocked in {"paused", "fingerprint", "legacy_duplicate", "existing_spam"}:
             conv = Conversation(channel="fb_messenger", external_user_id="101", bot_paused=blocked == "paused")
             db.add(conv)
@@ -977,6 +1091,88 @@ async def test_messenger_never_accepts_ineligible_or_ambiguous_requests(inbox, s
         assert not await db.scalar(select(Message).where(Message.role == "assistant"))
     assert "accept request" not in inbox.events and "DELETE FORBIDDEN" not in inbox.events
     llm.consult_customer.assert_not_awaited()
+
+
+async def test_messenger_accepts_and_answers_off_topic_request_when_trigger_off(inbox, sessions):
+    html = locked_request_thread().replace("anh xin thông tin phòng trọ", "em biết code không?")
+    inbox.folders[REQUESTS] = html
+    pane, selectors = await open_locked_request(inbox)
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(
+        reply_messages=["Dạ em làm CTV phòng trọ thôi ạ, anh đang tìm phòng khu vực nào?"]
+    )
+    async with sessions() as db:
+        cfg = await db.get(BotSettings, 1)
+        cfg.rental_trigger_enabled = False
+        await db.commit()
+        assert await FacebookWorker(inbox)._consult_messenger_thread(
+            db, cfg, llm, inbox.page, pane, selectors, "101", "Khách 101", True, lambda _: None,
+        ) == 1
+        assert await db.scalar(select(Message).where(Message.role == "assistant"))
+    assert inbox.events.count("accept request") == 1
+    assert inbox.events.count("send 101 Dạ em làm CTV phòng trọ thôi ạ, anh đang tìm phòng khu vực nào?") == 1
+    llm.consult_customer.assert_awaited_once()
+
+
+async def test_messenger_answers_any_message_when_trigger_disabled(inbox, sessions):
+    inbox.folders[CHATS] = thread(1, bubble("em biết code không?", mid="code-1"))
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(
+        reply_messages=["Dạ em làm CTV phòng trọ thôi ạ, anh đang tìm phòng khu vực nào?"]
+    )
+    async with sessions() as db:
+        (await db.get(BotSettings, 1)).rental_trigger_enabled = False
+        await db.commit()
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+    llm.consult_customer.assert_awaited_once()
+    assert inbox.events.count("send 1 Dạ em làm CTV phòng trọ thôi ạ, anh đang tìm phòng khu vực nào?") == 1
+
+
+async def test_messenger_sends_room_images_after_text_reply(inbox, sessions, tmp_path):
+    inbox.folders[CHATS] = thread(9, bubble("cho mình xin ảnh phòng quận 1", mid="img-1"))
+    room_dir = tmp_path / "images" / "rooms" / "2"
+    room_dir.mkdir(parents=True, exist_ok=True)
+    files = []
+    for color in ("red", "blue"):
+        path = room_dir / f"{color}.jpg"
+        Image.new("RGB", (640, 480), color).save(path, "JPEG")
+        files.append(str(path))
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(
+        reply_messages=["Dạ em gửi anh/chị ảnh phòng Quận 1 đây ạ:"],
+        image_paths=files,
+    )
+    trace = []
+    async with sessions() as db:
+        (await db.get(BotSettings, 1)).rental_trigger_enabled = False
+        await db.commit()
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm, trace) == 1
+        rows = (await db.scalars(select(Message).order_by(Message.id))).all()
+        assert [row.role for row in rows] == ["user", "assistant", "assistant"]
+        assert "ảnh phòng" in rows[-1].content
+    assert inbox.events.count("send 9 Dạ em gửi anh/chị ảnh phòng Quận 1 đây ạ:") == 1
+    assert "sendimg 9 2" in inbox.events
+    assert any("ảnh phòng" in line for line in trace)
+
+
+async def test_messenger_skips_image_send_when_handoff_requested(inbox, sessions, tmp_path):
+    inbox.folders[CHATS] = thread(10, bubble("cho xin ảnh", mid="img-2"))
+    room_dir = tmp_path / "images" / "rooms" / "2"
+    room_dir.mkdir(parents=True, exist_ok=True)
+    path = room_dir / "one.jpg"
+    Image.new("RGB", (640, 480), "green").save(path, "JPEG")
+    llm = AsyncMock(spec=LLMService)
+    llm.consult_customer.return_value = ConsultationResult(
+        reply_messages=["Dạ em chuyển anh/chị cho bạn phụ trách ạ."],
+        image_paths=[str(path)],
+        needs_human_handoff=True,
+        handoff_reason="khách đòi gặp quản lý",
+    )
+    async with sessions() as db:
+        (await db.get(BotSettings, 1)).rental_trigger_enabled = False
+        await db.commit()
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 1
+    assert not any(e.startswith("sendimg") for e in inbox.events)
 
 
 @pytest.mark.parametrize("change", ["paused", "disabled", "checkpoint"])
@@ -1306,8 +1502,8 @@ async def test_pending_reply_never_retries_an_uncertain_send(recovery_inbox, ses
     assert llm.consult_customer.await_count == 1
 
 
-@pytest.mark.parametrize('gate', ['existing_customer', 'disabled_trigger'])
-async def test_read_recovery_requires_rental_intent_even_for_old_customers(recovery_inbox, sessions, gate):
+@pytest.mark.parametrize('gate,expected', [('existing_customer', 0), ('disabled_trigger', 1)])
+async def test_read_recovery_respects_trigger_setting(recovery_inbox, sessions, gate, expected):
     inbox = recovery_inbox
     inbox.folders[CHATS] = preview_thread(252, message='ăn cơm chưa bro')
     llm = AsyncMock(spec=LLMService)
@@ -1318,8 +1514,12 @@ async def test_read_recovery_requires_rental_intent_even_for_old_customers(recov
         else:
             (await db.get(BotSettings, 1)).rental_trigger_enabled = False
         await db.commit()
-        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == 0
-    llm.consult_customer.assert_not_awaited()
+        assert await FacebookWorker(inbox).poll_messenger_inbox(db, llm) == expected
+    if expected:
+        llm.consult_customer.assert_awaited_once()
+        assert inbox.events.count('send 252 Dạ') == 1
+    else:
+        llm.consult_customer.assert_not_awaited()
 
 
 async def test_pending_retry_opens_stored_thread_when_absent_from_sidebar(recovery_inbox, sessions):

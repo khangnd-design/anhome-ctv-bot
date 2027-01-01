@@ -179,6 +179,7 @@ def rank_matching_rooms(
                 "exact_address": exact_addr,
                 "price_vnd": room.price_vnd,
                 "image_count": len(images),
+                "image_paths": [str(path) for path in images if str(path).strip()],
                 "amenities": json.loads(getattr(room, "amenities_json", "[]") or "[]"),
                 "summary": (room.spun_caption or room.raw_caption)[:260],
             }

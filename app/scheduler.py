@@ -8,6 +8,7 @@ from time import monotonic, time
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db.database import AsyncSessionLocal
@@ -17,6 +18,7 @@ from app.services.llm_provider import (
     MuseWebBackend,
     OllamaBackend,
     OpenAICompatibleBackend,
+    OpencodeBackend,
 )
 from app.workers.browser_manager import browser_manager
 from app.workers.facebook_worker import FacebookWorker, _find_matching_rooms
@@ -34,12 +36,37 @@ def build_llm_service(cfg: BotSettings) -> LLMService:
     provider = (cfg.llm_provider or "muse_web").lower()
     if provider == "ollama":
         return LLMService(OllamaBackend(cfg.ollama_base_url, cfg.ollama_model))
+    if provider == "opencode":
+        return LLMService(
+            OpencodeBackend(
+                cfg.openai_base_url,
+                cfg.openai_api_key,
+                cfg.openai_model,
+                settings.opencode_service_json or None,
+            )
+        )
     if provider == "openai_compatible" and cfg.openai_base_url:
         return LLMService(
             OpenAICompatibleBackend(cfg.openai_base_url, cfg.openai_api_key, cfg.openai_model)
         )
     selectors = settings.load_selectors().get("muse_web", {})
     return LLMService(MuseWebBackend(browser_manager, cfg.muse_web_url, selectors))
+
+
+def uses_muse_web(cfg: BotSettings) -> bool:
+    """True when build_llm_service routes this configuration to Muse Web."""
+    provider = (cfg.llm_provider or "muse_web").lower()
+    if provider in {"ollama", "opencode"}:
+        return False
+    return not (provider == "openai_compatible" and cfg.openai_base_url)
+
+
+async def muse_web_blocked(session: AsyncSession, cfg: BotSettings) -> bool:
+    """Muse Web jobs pause while the platform waits for manual verification."""
+    if not uses_muse_web(cfg):
+        return False
+    muse = await session.get(PlatformStatus, "muse_web", populate_existing=True)
+    return bool(muse and muse.status == "needs_attention")
 
 
 @asynccontextmanager
@@ -81,6 +108,16 @@ class BotScheduler:
         self.nhatrovn_worker = NhatrovnWorker(browser_manager)
         self._last_fb_full_scan: float = 0.0
         self._fb_full_scan_interval: float = 45.0
+        self._last_muse_blocked_log: float = 0.0
+
+    def _log_muse_blocked(self, scope: str) -> None:
+        now = monotonic()
+        if now - self._last_muse_blocked_log >= 300:
+            self._last_muse_blocked_log = now
+            logger.warning(
+                "Muse Web needs_attention; %s paused until login or /api/llm/test resets it.",
+                scope,
+            )
 
     def start(self) -> None:
         if self.scheduler.running:
@@ -143,6 +180,9 @@ class BotScheduler:
         async with _job_session("job_poll_messages") as session:
             cfg = await session.get(BotSettings, 1, populate_existing=True)
             if cfg is None or cfg.emergency_paused:
+                return
+            if await muse_web_blocked(session, cfg):
+                self._log_muse_blocked("message polling")
                 return
             llm = build_llm_service(cfg)
         if llm is None:
@@ -209,30 +249,33 @@ class BotScheduler:
                                 await session.commit()
 
             if cfg.auto_followup:
-                due_followups = (
-                    await session.execute(
-                        select(Lead).where(
-                            Lead.nhatrovn_status == "viewed_not_closed",
-                            Lead.followup_sent_at.is_(None),
-                            Lead.followup_scheduled_at <= datetime.now(),
+                if await muse_web_blocked(session, cfg):
+                    self._log_muse_blocked("follow-up generation")
+                else:
+                    due_followups = (
+                        await session.execute(
+                            select(Lead).where(
+                                Lead.nhatrovn_status == "viewed_not_closed",
+                                Lead.followup_sent_at.is_(None),
+                                Lead.followup_scheduled_at <= datetime.now(),
+                            )
                         )
-                    )
-                ).scalars().all()
-                llm = build_llm_service(cfg)
-                for lead in due_followups:
-                    rooms = await _find_matching_rooms(session, lead.preferred_area, lead.budget_vnd)
-                    msg = await llm.generate_followup(
-                        lead.customer_name,
-                        lead.preferred_area,
-                        rooms,
-                        result_feedback=lead.result_feedback,
-                    )
-                    if lead.conversation_id:
-                        conv = await session.get(Conversation, lead.conversation_id)
-                        if conv and conv.channel == "zalo":
-                            if await self.zalo_worker.send_direct_message(session, conv.customer_name, msg):
-                                lead.followup_sent_at = datetime.now()
-                                await session.commit()
+                    ).scalars().all()
+                    llm = build_llm_service(cfg)
+                    for lead in due_followups:
+                        rooms = await _find_matching_rooms(session, lead.preferred_area, lead.budget_vnd)
+                        msg = await llm.generate_followup(
+                            lead.customer_name,
+                            lead.preferred_area,
+                            rooms,
+                            result_feedback=lead.result_feedback,
+                        )
+                        if lead.conversation_id:
+                            conv = await session.get(Conversation, lead.conversation_id)
+                            if conv and conv.channel == "zalo":
+                                if await self.zalo_worker.send_direct_message(session, conv.customer_name, msg):
+                                    lead.followup_sent_at = datetime.now()
+                                    await session.commit()
 
 
 bot_scheduler = BotScheduler()

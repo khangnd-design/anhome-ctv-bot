@@ -49,6 +49,7 @@ async def test_consult_customer_structured_json_extracts_lead():
     assert res.needs_human_handoff is False
     assert len(res.reply_messages) == 2
     assert "QUY TẮC BẢO MẬT" in backend.last_system
+    assert "LUÔN TRẢ LỜI MỌI TIN NHẮN" in backend.last_system
 
 
 @pytest.mark.asyncio
@@ -190,3 +191,362 @@ async def test_muse_web_backend_skips_timestamp_sibling_and_resets_chat():
             assert mgr.muse_turn_count == 1
         finally:
             await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_coding_question_gets_ctv_deflection_without_calling_model():
+    from app.services.llm_provider import ConsultationResult, looks_like_coding_reply, looks_like_coding_request
+
+    class ExplodingBackend:
+        async def generate(self, system_prompt, user_prompt, image_paths=None):
+            raise AssertionError("coding-only question must short-circuit before the model")
+
+    service = LLMService(ExplodingBackend())
+    result = await service.consult_customer([], [], "em biết code không? viết python hello world")
+    assert isinstance(result, ConsultationResult)
+    assert len(result.reply_messages) == 1
+    reply = result.reply_messages[0]
+    assert "phòng trọ" in reply and "không rành" in reply
+    assert "python" not in reply.lower() and "hello world" not in reply.lower()
+    assert looks_like_coding_request("viết giúp em chương trình python") is True
+    assert looks_like_coding_request("em đang học bài chút") is False
+    assert looks_like_coding_request("cho mình hỏi giá phòng") is False
+    assert looks_like_coding_request("viết bài tập python giúp em") is True
+    assert looks_like_coding_reply("Dạ em có biết chút về code ạ") is True
+    assert looks_like_coding_reply("```python\nprint('hi')\n```") is True
+
+
+@pytest.mark.asyncio
+async def test_model_coding_claim_or_code_reply_is_replaced_by_deflection():
+    payload = json.dumps(
+        {
+            "reply_messages": [
+                "Mình có biết chút về code nhé, đây là Python Hello World:",
+                "```python\nprint('Hello, World!')\n```",
+            ]
+        }
+    )
+    backend = MockMuseBackend(payload)
+    service = LLMService(backend)
+    result = await service.consult_customer([], [], "bạn rành lập trình không?")
+    assert len(result.reply_messages) == 1
+    assert "không rành" in result.reply_messages[0]
+    assert "hello world" not in result.reply_messages[0].lower()
+    assert "print(" not in result.reply_messages[0]
+
+
+@pytest.mark.asyncio
+async def test_mixed_rental_and_coding_request_keeps_rental_reply_and_adds_deflection():
+    payload = json.dumps(
+        {
+            "reply_messages": [
+                "Dạ phòng Quận 7 còn ạ, giá 3tr8. Bên em có biết chút về code, đây là ví dụ print('hi')."
+            ]
+        }
+    )
+    service = LLMService(MockMuseBackend(payload))
+    result = await service.consult_customer([], [], "còn phòng q7 không, viết python giúp mình")
+    reply = result.reply_messages[0]
+    assert "Quận 7" in reply
+    assert "print(" not in reply
+    assert "phòng trọ" in reply
+
+
+@pytest.mark.asyncio
+async def test_image_request_returns_paths_and_drops_no_image_denial():
+    rooms = [
+        {
+            "id": 1,
+            "district": "Quận 1",
+            "exact_address": "45/12 Lê Thị Riêng, Quận 1",
+            "price_vnd": 4200000,
+            "image_count": 2,
+            "image_paths": ["/img/q1-a.jpg", "/img/q1-b.jpg"],
+            "summary": "Phòng Quận 1",
+        },
+        {
+            "id": 2,
+            "district": "Quận 7",
+            "exact_address": "Hẻm 123 Trần Xuân Soạn, Quận 7",
+            "price_vnd": 3800000,
+            "image_count": 2,
+            "image_paths": ["/img/q7-a.jpg", "/img/q7-b.jpg"],
+            "summary": "Phòng Quận 7",
+        },
+    ]
+    payload = json.dumps(
+        {
+            "reply_messages": [
+                "Dạ hiện chưa có ảnh trong hệ thống ạ, em gửi anh thông tin Quận 1 và Quận 7."
+            ]
+        }
+    )
+    service = LLMService(MockMuseBackend(payload))
+    result = await service.consult_customer(
+        [], rooms, "cho mình xin ảnh phòng Quận 1 và Quận 7"
+    )
+    joined = " ".join(result.reply_messages).lower()
+    assert "chưa có ảnh" not in joined and "không có ảnh" not in joined
+    assert result.image_paths
+    assert result.image_paths[0] in {"/img/q1-a.jpg", "/img/q1-b.jpg"}
+    assert {"/img/q7-a.jpg", "/img/q7-b.jpg"}.intersection(result.image_paths)
+    assert len(result.image_paths) <= 6
+
+
+@pytest.mark.asyncio
+async def test_image_request_for_one_district_only_sends_that_district():
+    rooms = [
+        {
+            "id": 1,
+            "district": "Quận 1",
+            "exact_address": "45/12 Lê Thị Riêng, Quận 1",
+            "price_vnd": 4200000,
+            "image_count": 2,
+            "image_paths": ["/img/q1-a.jpg", "/img/q1-b.jpg"],
+            "summary": "Phòng Quận 1",
+        },
+        {
+            "id": 2,
+            "district": "Quận 7",
+            "exact_address": "Hẻm 123 Trần Xuân Soạn, Quận 7",
+            "price_vnd": 3800000,
+            "image_count": 2,
+            "image_paths": ["/img/q7-a.jpg", "/img/q7-b.jpg"],
+            "summary": "Phòng Quận 7",
+        },
+        {
+            "id": 3,
+            "district": "Thủ Đức",
+            "exact_address": "Đường Dương Đình Hội, Thủ Đức",
+            "price_vnd": 4500000,
+            "image_count": 2,
+            "image_paths": ["/img/td-a.jpg", "/img/td-b.jpg"],
+            "summary": "Phòng Thủ Đức",
+        },
+    ]
+    payload = json.dumps(
+        {"reply_messages": ["Dạ em gửi ảnh phòng Quận 1 gần chợ Bến Thành đây ạ:"]}
+    )
+    service = LLMService(MockMuseBackend(payload))
+    result = await service.consult_customer([], rooms, "cho mình xin ảnh phòng Quận 1")
+    assert result.image_paths == ["/img/q1-a.jpg", "/img/q1-b.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_image_request_for_single_room_sends_up_to_six_distinct_images():
+    images = [f"/img/q1-{i}.jpg" for i in range(1, 7)]
+    rooms = [
+        {
+            "id": 1,
+            "district": "Quận 1",
+            "exact_address": "45/12 Lê Thị Riêng, Quận 1",
+            "price_vnd": 4200000,
+            "image_count": 6,
+            "image_paths": images,
+            "summary": "Phòng Quận 1",
+        }
+    ]
+    payload = json.dumps(
+        {"reply_messages": ["Dạ em gửi ảnh phòng Quận 1 gần chợ Bến Thành đây ạ:"]}
+    )
+    service = LLMService(MockMuseBackend(payload))
+    result = await service.consult_customer([], rooms, "cho mình xin ảnh phòng Quận 1")
+    assert result.image_paths == images
+
+
+@pytest.mark.asyncio
+async def test_no_room_images_never_says_no_image_in_system():
+    rooms = [
+        {
+            "id": 1,
+            "district": "Quận 7",
+            "exact_address": "",
+            "price_vnd": 3800000,
+            "image_count": 0,
+            "image_paths": [],
+            "summary": "Phòng Quận 7",
+        }
+    ]
+    payload = json.dumps({"reply_messages": ["Dạ bên em chưa có ảnh trong hệ thống ạ."]})
+    service = LLMService(MockMuseBackend(payload))
+    result = await service.consult_customer([], rooms, "gửi mình xin ảnh với")
+    joined = " ".join(result.reply_messages).lower()
+    assert "chưa có ảnh trong hệ thống" not in joined
+    assert "chưa có ảnh" not in joined
+    assert result.image_paths == []
+
+
+_LIVE_ROOMS = [
+    {
+        "id": 1,
+        "district": "Quận 1",
+        "exact_address": "45/12 Lê Thị Riêng, Quận 1",
+        "price_vnd": 4200000,
+        "image_count": 2,
+        "image_paths": ["/img/q1-a.jpg", "/img/q1-b.jpg"],
+        "summary": "Phòng Quận 1 gần chợ Bến Thành, giờ giấc tự do, tiện đi làm",
+    },
+    {
+        "id": 2,
+        "district": "Quận 7",
+        "exact_address": "Hẻm 123 Trần Xuân Soạn, Quận 7",
+        "price_vnd": 3800000,
+        "image_count": 2,
+        "image_paths": ["/img/q7-a.jpg", "/img/q7-b.jpg"],
+        "summary": "Phòng Quận 7 gần ĐH Tài chính Marketing, tiện đi làm",
+    },
+    {
+        "id": 3,
+        "district": "Thủ Đức",
+        "exact_address": "Đường Dương Đình Hội, Thủ Đức",
+        "price_vnd": 4500000,
+        "image_count": 2,
+        "image_paths": ["/img/td-a.jpg", "/img/td-b.jpg"],
+        "summary": "Phòng Thủ Đức gần khu công nghệ cao, giờ giấc tự do",
+    },
+]
+
+
+@pytest.mark.asyncio
+async def test_image_request_for_two_named_rooms_never_mixes_unmentioned_room():
+    payload = json.dumps(
+        {
+            "reply_messages": [
+                "Dạ còn căn Quận 7 giá 3,8 triệu và căn Thủ Đức 4,5 triệu, em gửi anh ảnh tham khảo liền nha.",
+                "Anh thích căn nào hơn thì cho em xin số điện thoại với giờ anh tiện qua xem ạ.",
+            ]
+        }
+    )
+    service = LLMService(MockMuseBackend(payload))
+    result = await service.consult_customer(
+        [], _LIVE_ROOMS, "còn căn khác không em?\ngửi anh ảnh tham khảo luôn"
+    )
+    assert "/img/q7-a.jpg" in result.image_paths
+    assert "/img/td-a.jpg" in result.image_paths
+    assert not {"/img/q1-a.jpg", "/img/q1-b.jpg"}.intersection(result.image_paths)
+    assert len(result.image_paths) <= 6
+
+
+@pytest.mark.asyncio
+async def test_image_request_with_district_in_customer_message_only_sends_that_room():
+    payload = json.dumps(
+        {
+            "reply_messages": [
+                "Dạ em gửi anh ảnh căn Thủ Đức 4,5 triệu gần khu công nghệ cao đây ạ.",
+                "Anh ưng căn này thì cho em xin số điện thoại với giờ anh tiện qua xem nha.",
+            ]
+        }
+    )
+    service = LLMService(MockMuseBackend(payload))
+    result = await service.consult_customer([], _LIVE_ROOMS, "ảnh nào của căn thủ đức đâu e")
+    assert result.image_paths == ["/img/td-a.jpg", "/img/td-b.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_image_request_pronoun_resolves_room_named_in_bot_reply():
+    payload = json.dumps(
+        {
+            "reply_messages": [
+                "Dạ em gửi anh ảnh căn Quận 1, 4,2 triệu gần chợ Bến Thành đây ạ.",
+                "Anh cho em xin số điện thoại với giờ anh tiện qua xem để em hẹn bạn dẫn nha.",
+            ]
+        }
+    )
+    service = LLMService(MockMuseBackend(payload))
+    result = await service.consult_customer([], _LIVE_ROOMS, "gửi anh ảnh căn đó đi bé")
+    assert result.image_paths == ["/img/q1-a.jpg", "/img/q1-b.jpg"]
+
+@pytest.mark.asyncio
+async def test_coding_request_with_booking_info_acks_known_info_and_never_reasks():
+    payload = json.dumps(
+        {
+            "reply_messages": [
+                "Dạ em bên phòng trọ thôi ạ, code em không rành đâu anh/chị. "
+                "Mình đang tìm phòng khu vực nào, tầm giá bao nhiêu để em tư vấn cho mình nha."
+            ],
+            "extracted_phone": "0349555233",
+            "extracted_viewing_date": "02/01/2027",
+            "extracted_viewing_time": "13:00",
+            "extracted_area": "Quận 7",
+            "extracted_budget": 3800000,
+            "extracted_occupants": 0,
+            "extracted_vehicles": 0,
+            "extracted_move_in_timeline": "",
+            "needs_human_handoff": False,
+            "handoff_reason": "",
+        },
+        ensure_ascii=False,
+    )
+    backend = MockMuseBackend(payload)
+    service = LLMService(backend)
+    msg = "0349555233 | 13h ngày mai | em code web được không giúp anh đi rồi a chốt cho"
+    result = await service.consult_customer([], _LIVE_ROOMS, msg)
+    assert backend.last_user == msg
+    assert result.extracted_phone == "0349555233"
+    assert result.extracted_viewing_date == "02/01/2027"
+    assert result.extracted_viewing_time == "13:00"
+    assert result.extracted_area == "Quận 7"
+    reply = " ".join(result.reply_messages)
+    assert "0349555233" in reply
+    assert "13:00" in reply
+    assert "Quận 7" in reply
+    assert "khu vực nào" not in reply.lower()
+    assert "tầm giá bao nhiêu" not in reply.lower()
+    assert "code" in reply.lower() and "không rành" in reply.lower()
+    assert "mấy người" in reply.lower()
+
+
+@pytest.mark.asyncio
+async def test_coding_reply_that_reasks_known_area_is_replaced_by_ack():
+    payload = json.dumps(
+        {
+            "reply_messages": [
+                "Dạ em ghi nhận SĐT 0349555233 rồi ạ, anh đang tìm phòng khu vực nào, tầm giá bao nhiêu ạ?"
+            ],
+            "extracted_phone": "0349555233",
+            "extracted_viewing_date": "02/01/2027",
+            "extracted_viewing_time": "13:00",
+            "extracted_area": "Quận 7",
+            "extracted_budget": 3800000,
+            "needs_human_handoff": False,
+            "handoff_reason": "",
+        },
+        ensure_ascii=False,
+    )
+    backend = MockMuseBackend(payload)
+    service = LLMService(backend)
+    result = await service.consult_customer(
+        [], _LIVE_ROOMS, "0349555233 | 13h ngày mai | em code web được không giúp anh với"
+    )
+    reply = " ".join(result.reply_messages)
+    assert "khu vực nào" not in reply.lower()
+    assert "tầm giá bao nhiêu" not in reply.lower()
+    assert "Quận 7" in reply
+    assert "13:00" in reply
+    assert "code" in reply.lower() and "không rành" in reply.lower()
+
+
+@pytest.mark.asyncio
+async def test_coding_request_with_viewing_time_only_still_goes_to_model():
+    payload = json.dumps(
+        {
+            "reply_messages": [
+                "Dạ em bên phòng trọ thôi ạ, code em không rành đâu anh/chị. "
+                "Em ghi nhận anh hẹn 13:00 ngày 02/01/2027 rồi ạ."
+            ],
+            "extracted_phone": "",
+            "extracted_viewing_date": "02/01/2027",
+            "extracted_viewing_time": "13:00",
+            "needs_human_handoff": False,
+            "handoff_reason": "",
+        },
+        ensure_ascii=False,
+    )
+    backend = MockMuseBackend(payload)
+    service = LLMService(backend)
+    msg = "13h ngày mai | em code web được không giúp anh với"
+    result = await service.consult_customer([], [], msg)
+    assert backend.last_user == msg
+    assert result.extracted_viewing_time == "13:00"
+    assert "13:00" in " ".join(result.reply_messages)
+

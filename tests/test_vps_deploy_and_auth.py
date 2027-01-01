@@ -590,3 +590,80 @@ def run(app, *, host, port, **kwargs):
     assert (tmp_path / 'started').read_text().splitlines() == ['localhost 9812'] * (2 if watchdog else 1)
     if watchdog:
         assert '7' in (tmp_path / 'data/logs/watchdog.log').read_text()
+
+
+async def test_lifespan_holds_single_instance_lock(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from app import main
+    from app.services.instance_lock import acquire_instance_lock, release_instance_lock
+
+    monkeypatch.setattr(AppConfig, 'data_dir', property(lambda self: tmp_path))
+    monkeypatch.setattr(main, 'init_db', AsyncMock())
+    scheduler = Mock()
+    monkeypatch.setattr(main, 'bot_scheduler', scheduler)
+    monkeypatch.setattr(main.browser_manager, 'close_all', AsyncMock())
+
+    held = acquire_instance_lock(tmp_path / 'bot.lock')
+    try:
+        with pytest.raises(RuntimeError, match='Another bot instance'):
+            async with main.lifespan(app):
+                pytest.fail('second instance must not start')
+        scheduler.start.assert_not_called()
+    finally:
+        release_instance_lock(held)
+
+    async with main.lifespan(app):
+        scheduler.start.assert_called_once()
+    scheduler.shutdown.assert_called_once()
+    async with main.lifespan(app):
+        pass
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows batch launcher')
+def test_windows_watchdog_halts_on_setup_error_and_repeated_crashes(tmp_path):
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    for name in ('start.bat', 'start_vps.bat'):
+        shutil.copyfile(root / name, tmp_path / name)
+    scripts = tmp_path / '.venv' / 'Scripts'
+    scripts.mkdir(parents=True)
+    shutil.copyfile(sys.executable, scripts / 'python.exe')
+    (tmp_path / '.venv' / 'pyvenv.cfg').write_text(
+        'home = ' + sys.base_prefix + '\ninclude-system-site-packages = false\n', encoding='utf-8')
+    (tmp_path / 'app').mkdir()
+    shutil.copyfile(root / 'app/config.py', tmp_path / 'app/config.py')
+    (tmp_path / '.env').write_text('APP_HOST=localhost\nAPP_PORT=9812\n', encoding='utf-8')
+    (tmp_path / 'uvicorn.py').write_text('''
+from pathlib import Path
+
+def run(app, *, host, port, **kwargs):
+    assert app == 'app.main:app'
+    with Path('started').open('a') as f:
+        print(host, port, file=f)
+    if Path('setup-error').exists():
+        raise SystemExit(86)
+    if Path('always-crash').exists():
+        raise SystemExit(7)
+''', encoding='utf-8')
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ('APP_HOST', 'APP_PORT')}
+    env['PYTHONPATH'] = str(Path(sys.executable).parents[1] / 'Lib' / 'site-packages')
+
+    (tmp_path / 'setup-error').touch()
+    setup = subprocess.run(['cmd.exe', '/d', '/c', 'start_vps.bat'], cwd=tmp_path,
+                           capture_output=True, timeout=25, env=env, check=False)
+    assert setup.returncode == 86, setup.stderr
+    assert (tmp_path / 'started').read_text().splitlines() == ['localhost 9812']
+    assert 'exit 86' in (tmp_path / 'data/logs/watchdog.log').read_text()
+
+    (tmp_path / 'setup-error').unlink()
+    (tmp_path / 'always-crash').touch()
+    (tmp_path / 'data/logs/watchdog.log').unlink()
+    crash_env = dict(env, WATCHDOG_MAX_FAILS='2', WATCHDOG_BASE_DELAY='1')
+    crash = subprocess.run(['cmd.exe', '/d', '/c', 'start_vps.bat'], cwd=tmp_path,
+                           capture_output=True, timeout=25, env=crash_env, check=False)
+    assert crash.returncode == 1, crash.stderr
+    assert len((tmp_path / 'started').read_text().splitlines()) == 3
+    log = (tmp_path / 'data/logs/watchdog.log').read_text()
+    assert 'fails=2/2' in log and 'halted' in log

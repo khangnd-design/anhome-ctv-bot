@@ -149,7 +149,7 @@
             <input type="hidden" name="rental_trigger_enabled" value="false" />
             <label class="flex cursor-pointer items-center justify-between gap-3 rounded border border-stone-100 bg-stone-50 px-3 py-2 text-sm">
               <span>Bật bộ lọc Trigger chủ đề thuê trọ (FB &amp; Zalo)
-                <span class="mt-1 block text-xs text-amber-800">Khi tắt, bot có thể trả lời cả tin nhắn cá nhân ngoài chủ đề thuê trọ.</span>
+                <span class="mt-1 block text-xs text-amber-800">Tắt = trả lời MỌI tin nhắn của khách (kể cả ngoài chủ đề) theo phong cách trò chuyện tự nhiên; bật = chỉ trả lời tin có từ khóa thuê trọ.</span>
               </span>
               <input type="checkbox" name="rental_trigger_enabled" value="true" {% if cfg and cfg.rental_trigger_enabled %}checked{% endif %} class="h-4 w-4 shrink-0 accent-emerald-700" />
             </label>
@@ -659,6 +659,7 @@
         <div>
           <label class="block text-xs font-medium text-stone-600">Bộ não AI (LLM Provider)</label>
           <select name="llm_provider" class="mt-1 w-full rounded border border-stone-300 px-3 py-1.5 text-sm">
+            <option value="opencode" {% if cfg and cfg.llm_provider == 'opencode' %}selected{% endif %}>7ssamed / OpenCode local (DeepSeek V4.1 Flash)</option>
             <option value="muse_web" {% if cfg and cfg.llm_provider == 'muse_web' %}selected{% endif %}>Muse Web UI (Mặc định - không giới hạn token)</option>
             <option value="ollama" {% if cfg and cfg.llm_provider == 'ollama' %}selected{% endif %}>Ollama Local (Dự phòng)</option>
             <option value="openai_compatible" {% if cfg and cfg.llm_provider == 'openai_compatible' %}selected{% endif %}>OpenAI-Compatible API (Dự phòng)</option>
@@ -685,6 +686,7 @@
                 <input name="openai_model" value="{{ cfg.openai_model if cfg else 'gpt-4o-mini' }}" class="rounded border border-stone-300 px-2.5 py-1.5 text-sm" />
               </div>
               <input name="openai_api_key" type="password" placeholder="API Key (để trống nếu giữ nguyên)" class="mt-2 w-full rounded border border-stone-300 px-2.5 py-1.5 text-sm" />
+              <p class="mt-1 text-xs text-stone-500">Với provider <strong>7ssamed / OpenCode local</strong>: dùng chung ô URL / Model ở trên (URL để trống = http://127.0.0.1:28894, model = opencode/deepseek-v4.1-flash-free). Ô API Key để trống sẽ tự đọc mật khẩu local từ service.json của 7ssCode.</p>
             </div>
           </div>
         </details>

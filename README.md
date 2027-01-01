@@ -14,7 +14,7 @@ notepad .env
 
 The first launch creates `.venv`, installs the dependencies and downloads Chromium. Open [the dashboard](http://127.0.0.1:8000/) on the same machine. The default listener is `127.0.0.1:8000`. Set `DASHBOARD_ADMIN_PASSWORD` before using a non-loopback address. A password is optional on loopback outside Docker.
 
-For unattended operation, stop the first process and run `.\start_vps.bat` under the same account. It restarts an abnormal exit after five seconds. Run only one instance per data directory, including during upgrades.
+For unattended operation, stop the first process and run `.\start_vps.bat` under the same account. It restarts a crashed server after 5 seconds, backs off up to 5 minutes, halts after 8 consecutive failures, and stops immediately on setup errors (exit code 86). `data\logs\watchdog.log` rotates at 1 MiB. Only one instance can run per data directory: a second process fails at startup on the `data\bot.lock` lock.
 
 ## Linux with Docker
 

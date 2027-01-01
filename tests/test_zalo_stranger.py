@@ -1,4 +1,5 @@
 from app.config import settings
+from app.db.models import BotSettings
 from app.main import app
 from app.services.room_matcher import parse_budget_vnd
 from app.workers.zalo_worker import (
@@ -35,6 +36,14 @@ def test_rental_inquiry_filter_protects_friends_and_detects_renters():
     assert is_rental_inquiry("ở quê bn ăn cua miễn phí bro") is False
     assert is_rental_inquiry("0912345678 chiều 4h nhé") is True
     assert is_rental_inquiry("ok nha bạn", is_existing_customer=True) is True
+
+
+def test_zalo_trigger_disabled_replies_to_any_message():
+    cfg = BotSettings(rental_trigger_enabled=False)
+    assert is_rental_inquiry("ăn cơm chưa bro", cfg=cfg) is True
+    assert is_rental_inquiry("hi", cfg=cfg) is True
+    assert is_rental_inquiry("em biết code không?", cfg=cfg) is True
+    assert is_rental_inquiry("", cfg=cfg) is False
 
 
 def test_group_chat_and_outgoing_preview_detection():

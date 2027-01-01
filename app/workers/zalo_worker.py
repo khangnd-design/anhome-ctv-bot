@@ -375,7 +375,9 @@ class ZaloWorker:
 
         selectors = settings.load_selectors().get("zalo_web", {})
         page = await self.manager.get_page("zalo", selectors.get("url", "https://chat.zalo.me/"))
-        if await self.manager.detect_login_wall(page, selectors.get("login_wall_indicators", [])):
+        if "id.zalo.me" in str(getattr(page, "url", "") or "") or await self.manager.detect_login_wall(
+            page, selectors.get("login_wall_indicators", [])
+        ):
             await update_platform_status(
                 session, "zalo", "needs_attention", "Zalo Web yêu cầu quét mã QR đăng nhập lại."
             )
@@ -384,6 +386,7 @@ class ZaloWorker:
 
         await update_platform_status(session, "zalo", "ready", "Zalo Web đang kết nối ổn định")
         replied = 0
+        seen_names: set[str] = set()
 
         # 0. Check currently open chat first (in case customer chat is already open on screen)
         try:
@@ -411,9 +414,15 @@ class ZaloWorker:
             except Exception:
                 pass
 
-            replied += await self._process_candidates_in_current_view(
-                page, session, cfg, llm, selectors, is_stranger_view=False, tab_name=tab_name, log=_log
-            )
+            try:
+                replied += await self._process_candidates_in_current_view(
+                    page, session, cfg, llm, selectors, is_stranger_view=False, tab_name=tab_name, log=_log,
+                    seen_names=seen_names,
+                )
+            except ManualInterventionRequired as exc:
+                await update_platform_status(session, "muse_web", "needs_attention", str(exc))
+                _log(f"Muse manual intervention required: {exc}")
+                return replied
 
             # Check "Tin nhắn từ người lạ" folder if present in this tab
             stranger_entry = page.locator(
@@ -435,6 +444,7 @@ class ZaloWorker:
                         is_stranger_view=True,
                         tab_name=f"{tab_name}/Người lạ",
                         log=_log,
+                        seen_names=seen_names,
                     )
                     back_btn = page.locator(
                         selectors.get(
@@ -473,6 +483,7 @@ class ZaloWorker:
         is_stranger_view: bool = False,
         tab_name: str = "Ưu tiên",
         log=None,
+        seen_names: set[str] | None = None,
     ) -> int:
         _log = log or (lambda _m: None)
         replied = 0
@@ -524,6 +535,11 @@ class ZaloWorker:
                 )
                 if not preview_matches:
                     continue
+            if seen_names is not None:
+                name_key = " ".join(name.casefold().split())
+                if name_key in seen_names:
+                    continue
+                seen_names.add(name_key)
 
             _log(f"Clicking candidate '{name}' (unread={has_unread}, time='{time_text}', preview='{preview[:40]}')")
             try:
@@ -713,6 +729,18 @@ class ZaloWorker:
             session.add(Message(conversation_id=conv.id, role="assistant", content=reply))
             await asyncio.sleep(random.uniform(0.4, 0.8))
 
+        if result.image_paths:
+            sent_images = await self._send_zalo_images(page, selectors, result.image_paths)
+            if sent_images:
+                session.add(
+                    Message(
+                        conversation_id=conv.id,
+                        role="assistant",
+                        content=f"[Đã gửi {sent_images} ảnh phòng]",
+                    )
+                )
+                _log(f"Sent {sent_images} room photo(s) to '{customer_name}' on Zalo")
+
         if result.extracted_phone:
             await _upsert_lead_from_consultation(
                 session, cfg, conv, result, matched_room=(rooms[0] if rooms else None)
@@ -726,6 +754,77 @@ class ZaloWorker:
         _log(f"Replied to '{customer_name}' with {len(result.reply_messages)} message(s)")
         return 1
 
+    async def _send_zalo_images(self, page, selectors: dict, image_paths: list[str]) -> int:
+        root = settings.images_dir.resolve()
+        allowed = {".jpg", ".jpeg", ".png", ".webp"}
+        files: list[str] = []
+        for raw in image_paths or []:
+            try:
+                path = Path(str(raw)).resolve()
+                path.relative_to(root)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if path.suffix.lower() in allowed and path.is_file() and str(path) not in files:
+                files.append(str(path))
+        files = files[:6]
+        if not files:
+            return 0
+        file_input = page.locator(
+            selectors.get(
+                "message_file_input", "input[type='file'][accept*='image'], input[type='file']"
+            )
+        )
+        if await file_input.count() == 0:
+            logger.warning("Zalo image attach skipped: file input not found")
+            return 0
+        target = file_input.last
+        preview_sel = selectors.get("message_attachment_preview", "img[src^='blob:']")
+        input_box = page.locator(
+            selectors.get("message_input", "#richInput, div[contenteditable='true']")
+        ).last
+        try:
+            is_multiple = bool(await target.evaluate("el => Boolean(el.multiple)"))
+        except PlaywrightError:
+            is_multiple = False
+        batches = [files] if is_multiple else [[path] for path in files]
+        sent = 0
+        for batch_files in batches:
+            try:
+                await target.set_input_files(batch_files)
+                await page.locator(preview_sel).first.wait_for(state="visible", timeout=8000)
+            except PlaywrightError:
+                logger.warning("Zalo image attach aborted: preview not found")
+                break
+            await asyncio.sleep(min(3.0, 1.0 + 0.35 * len(batch_files)))
+            try:
+                await input_box.click(timeout=2000)
+            except PlaywrightError:
+                pass
+            await input_box.press("Enter")
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 8.0
+            cleared = False
+            while loop.time() < deadline:
+                await asyncio.sleep(0.4)
+                try:
+                    if await page.locator(preview_sel).count() == 0:
+                        cleared = True
+                        break
+                except PlaywrightError:
+                    cleared = True
+                    break
+            if not cleared:
+                logger.warning("Zalo image preview still visible after Enter; stopping image send")
+                try:
+                    await page.keyboard.press("Escape")
+                except PlaywrightError:
+                    pass
+                break
+            sent += len(batch_files)
+            if len(batches) > 1:
+                await asyncio.sleep(0.6)
+        return sent
+
     async def send_direct_message(self, session: AsyncSession, contact_name: str, text: str) -> bool:
         async with self.manager.zalo_lock:
             return await self._send_direct_message_locked(session, contact_name, text)
@@ -733,7 +832,9 @@ class ZaloWorker:
     async def _send_direct_message_locked(self, session: AsyncSession, contact_name: str, text: str) -> bool:
         selectors = settings.load_selectors().get("zalo_web", {})
         page = await self.manager.get_page("zalo", selectors.get("url", "https://chat.zalo.me/"))
-        if await self.manager.detect_login_wall(page, selectors.get("login_wall_indicators", [])):
+        if "id.zalo.me" in str(getattr(page, "url", "") or "") or await self.manager.detect_login_wall(
+            page, selectors.get("login_wall_indicators", [])
+        ):
             await update_platform_status(
                 session, "zalo", "needs_attention", "Zalo Web yêu cầu quét mã QR đăng nhập lại."
             )

@@ -34,7 +34,7 @@ from app.db.models import (
     PostQueue,
     Room,
 )
-from app.scheduler import bot_scheduler, build_llm_service
+from app.scheduler import bot_scheduler, build_llm_service, muse_web_blocked, uses_muse_web
 from app.services.admin_auth import (
     COOKIE,
     SESSION_SECONDS,
@@ -57,6 +57,8 @@ from app.services.group_router import (
     select_target_groups_for_zone,
     summarize_group_buckets,
 )
+from app.services.instance_lock import acquire_instance_lock, release_instance_lock
+from app.services.llm_provider import ManualInterventionRequired
 from app.services.novnc_proxy import router as novnc_router
 from app.services.room_matcher import extract_address_line, parse_budget_vnd
 from app.services.zalo_group_config import load_source_groups, source_group_key
@@ -92,7 +94,9 @@ async def lifespan(_app: FastAPI):
     if settings.requires_admin_password and not settings.dashboard_admin_password:
         raise RuntimeError("DASHBOARD_ADMIN_PASSWORD is required in Docker or on a non-loopback host.")
     handler = configure_logging()
+    instance_lock = None
     try:
+        instance_lock = acquire_instance_lock(settings.data_dir / "bot.lock")
         await init_db()
         bot_scheduler.start()
         try:
@@ -101,6 +105,7 @@ async def lifespan(_app: FastAPI):
             bot_scheduler.shutdown()
             await browser_manager.close_all()
     finally:
+        release_instance_lock(instance_lock)
         logging.getLogger().removeHandler(handler)
         handler.close()
 
@@ -423,10 +428,15 @@ async def test_llm_connection(db: AsyncSession = Depends(get_db)):
     if cfg is None:
         raise HTTPException(status_code=404, detail="Settings not found")
     llm = build_llm_service(cfg)
+    muse_active = uses_muse_web(cfg)
     try:
         res = await llm.consult_customer([], [], "Chào bạn, phòng này còn không?")
+        if muse_active:
+            await update_platform_status(db, "muse_web", "ready", "Kết nối Muse Web thành công")
         return JSONResponse({"ok": True, "provider": cfg.llm_provider, "replies": res.reply_messages})
     except Exception as exc:
+        if muse_active and isinstance(exc, ManualInterventionRequired):
+            await update_platform_status(db, "muse_web", "needs_attention", str(exc))
         return JSONResponse({"ok": False, "provider": cfg.llm_provider, "error": str(exc)}, status_code=502)
 
 
@@ -463,6 +473,11 @@ async def trigger_facebook_poll_now(db: Annotated[AsyncSession, Depends(get_db)]
     cfg = await db.get(BotSettings, 1)
     if cfg is None:
         raise HTTPException(status_code=404, detail="Thiếu cấu hình bot.")
+    if await muse_web_blocked(db, cfg):
+        raise HTTPException(
+            status_code=409,
+            detail="Muse Web đang cần xác minh thủ công. Mở đăng nhập Muse hoặc Kiểm tra LLM trước.",
+        )
     trace: list[str] = []
     replied = await bot_scheduler.fb_worker.poll_messenger_inbox(
         db, build_llm_service(cfg), trace=trace, dry_run=True
@@ -475,6 +490,11 @@ async def trigger_zalo_poll_now(db: AsyncSession = Depends(get_db)):
     cfg = await db.get(BotSettings, 1)
     if cfg is None:
         raise HTTPException(status_code=404, detail="Settings not found")
+    if await muse_web_blocked(db, cfg):
+        raise HTTPException(
+            status_code=409,
+            detail="Muse Web đang cần xác minh thủ công. Mở đăng nhập Muse hoặc Kiểm tra LLM trước.",
+        )
     llm = build_llm_service(cfg)
     trace: list[str] = []
     try:

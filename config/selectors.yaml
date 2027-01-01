@@ -82,13 +82,16 @@ facebook_messenger:
   message_text: "div[dir='auto'], [data-testid='message-text']"
   incoming_images: "img[src]:not([role='presentation'][width='32']):not([alt*='emoji' i]):not([alt*='sticker' i])"
   message_input: "div[role='textbox'][contenteditable='true']"
+  message_file_input: "input[type='file']"
+  message_attachment_preview: "img[src^='blob:'], [data-testid='attachment-preview'] img"
 
 zalo_web:
   url: "https://chat.zalo.me/"
   login_wall_indicators:
     - ".qrcode"
-    - "text=Đăng nhập Zalo"
-    - "text=Quét mã QR"
+    - 'text="Đăng nhập tài khoản Zalo"'
+    - 'text="Đăng nhập qua mã QR"'
+    - 'text="Quét mã QR"'
   priority_tab: "div:text-is('Ưu tiên'), span:text-is('Ưu tiên')"
   other_tab: "div:text-is('Khác'), span:text-is('Khác')"
   conversation_item: ".msg-item"
@@ -101,6 +104,8 @@ zalo_web:
   chat_header_name: ".header-title"
   message_bubble: ".card--text, .text"
   message_input: "#richInput, div[contenteditable='true']"
+  message_file_input: "input[type='file'][accept*='image'], .chat-input input[type='file'], input[type='file']"
+  message_attachment_preview: "img[src^='blob:'], .chat-input img[src^='data:image']"
 
 nhatrovn:
   base_url: "https://quanly.nhatrovn.vn/main/room-sale/init"

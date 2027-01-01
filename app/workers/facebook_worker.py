@@ -516,11 +516,59 @@ class FacebookWorker:
                 or (require_auto_post and not cfg.auto_post_groups)
             ):
                 return False, "Đã dừng trước khi gửi bài."
-            submission_started = True
-            await page.locator(selectors["composer_submit"]).first.click(timeout=30000)
+            submit = page.locator(selectors["composer_submit"]).first
+            for _ in range(60):
+                report["composer_submit"] = await submit.count() > 0
+                report["submit_visible"] = await submit.is_visible()
+                report["submit_enabled"] = report["submit_visible"] and await submit.is_enabled(timeout=1000)
+                if report["submit_enabled"]:
+                    break
+                await asyncio.sleep(0.25)
             if await blocked():
                 return await request_login()
-            await textbox.wait_for(state="hidden", timeout=30000)
+            if not report["submit_visible"]:
+                return failure("Không thấy nút Đăng trong trình soạn.")
+            if not report["submit_enabled"]:
+                return failure("Nút Đăng đang bị vô hiệu hóa.")
+            report["submit_ready"] = True
+            submission_started = True
+            await submit.click(timeout=30000)
+            if await blocked():
+                return await request_login()
+            try:
+                await textbox.wait_for(state="hidden", timeout=30000)
+            except PlaywrightTimeout:
+                dialog_text = ""
+                try:
+                    dialog_text = " | ".join(
+                        text.strip()
+                        for text in await page.locator("div[role='dialog']:visible").all_inner_texts()
+                        if text.strip()
+                    )
+                except Exception as exc:
+                    logger.warning("Không đọc được nội dung hộp thoại sau khi bấm Đăng (%s)", type(exc).__name__)
+                screenshot_path = settings.data_dir / "logs" / f"publish-timeout-{due_item.id}.png"
+                try:
+                    await page.screenshot(path=str(screenshot_path), full_page=False, timeout=10000)
+                    logger.warning("Đã lưu ảnh chụp lỗi đăng bài: %s", screenshot_path)
+                except Exception as exc:
+                    logger.warning("Không chụp được màn hình lỗi đăng bài (%s)", type(exc).__name__)
+                logger.warning(
+                    "Hộp thoại soạn bài chưa đóng sau khi bấm Đăng (post=%s): %s",
+                    due_item.id,
+                    dialog_text[:1000],
+                )
+                lowered = dialog_text.lower()
+                if any(
+                    marker in lowered
+                    for marker in ("giới hạn tần suất", "limit how often", "thử lại sau", "try again later")
+                ):
+                    raise RuntimeError(
+                        "Facebook đang giới hạn tần suất đăng bài — vui lòng thử lại sau."
+                    ) from None
+                raise RuntimeError(
+                    f"Trình soạn bài chưa đóng sau khi bấm Đăng. Nội dung hộp thoại: {dialog_text[:500]!r}"
+                ) from None
             if await blocked():
                 return await request_login()
         except Exception as exc:
@@ -530,7 +578,11 @@ class FacebookWorker:
                 detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
                 return failure(f"Lỗi khi {step} ({detail}).")
             due_item.status = "failed"
-            due_item.error_message = f"{check_group} {exc}" if submission_started else str(exc)
+            due_item.error_message = (
+                str(exc)
+                if not submission_started or str(exc).startswith("Facebook đang giới hạn tần suất")
+                else f"{check_group} {exc}"
+            )
             await session.commit()
             return False, due_item.error_message
 
@@ -1081,7 +1133,7 @@ class FacebookWorker:
                 "nhóm chat", "bạn bè",
                 "tin cuối do mình gửi hoặc không rõ người gửi",
             }:
-                scan_state.status = "ignored"
+                scan_state.status = "done"
             log(f"Bỏ qua · {batch['reason']}.")
             return 0
         if not expected_name or batch["name"].casefold() != expected_name.casefold():
@@ -1096,7 +1148,7 @@ class FacebookWorker:
         ).one_or_none()
         if conv and conv.bot_paused:
             if scan_state:
-                scan_state.status = "ignored"
+                scan_state.status = "done"
             log("Hội thoại do người thật tiếp quản.")
             return 0
         latest = batch["text"]
@@ -1106,10 +1158,10 @@ class FacebookWorker:
             is_non_friend=True,
             is_existing_customer=conv is not None and not recovery,
             custom_keywords=split_trigger_keywords(cfg.rental_trigger_keywords),
-            trigger_enabled=cfg.rental_trigger_enabled or recovery,
+            trigger_enabled=cfg.rental_trigger_enabled,
         ):
             if scan_state:
-                scan_state.status = "ignored"
+                scan_state.status = "done"
             log("Bỏ qua tin ngoài chủ đề thuê trọ.")
             return 0
 
@@ -1120,7 +1172,7 @@ class FacebookWorker:
             )
             if is_non_friend is False:
                 if scan_state:
-                    scan_state.status = "ignored"
+                    scan_state.status = "done"
                 log("Bỏ qua · bạn bè (xác minh trang cá nhân).")
                 return 0
             if is_non_friend is not True:
@@ -1189,11 +1241,12 @@ class FacebookWorker:
             if not request:
                 log("Không có ô trả lời khả dụng.")
                 return 0
-            # Accept always needs rental intent, including an old conversation or
-            # when the operator disabled the normal reply trigger filter.
+            # With the trigger filter on, only accept requests with rental intent.
+            # With it off (reply-all mode), accept and answer every customer request.
             if not matches_rental_trigger(
                 latest, has_incoming_image=bool(batch["images"]), is_non_friend=True,
                 custom_keywords=split_trigger_keywords(cfg.rental_trigger_keywords),
+                trigger_enabled=cfg.rental_trigger_enabled,
             ):
                 log("Không Chấp nhận yêu cầu ngoài chủ đề thuê trọ.")
                 return 0
@@ -1312,7 +1365,7 @@ class FacebookWorker:
         if scan_state:
             scan_state.reply_fingerprint = fingerprint
             if result.needs_human_handoff:
-                scan_state.status = "ignored"
+                scan_state.status = "done"
         await session.commit()
         replies = result.reply_messages[:1] if result.needs_human_handoff else result.reply_messages
         sent = 0
@@ -1378,7 +1431,158 @@ class FacebookWorker:
             await session.commit()
             sent += 1
         log(f"Đã gửi {sent} tin tư vấn.")
+        if (
+            sent > 0
+            and sent == len(replies)
+            and not result.needs_human_handoff
+            and result.image_paths
+        ):
+            images_sent = await self._send_messenger_images(
+                session, cfg, page, pane, box, s, key, args, batch, conv,
+                result.image_paths, prior_text_sent=sent, log=log,
+            )
+            if images_sent:
+                log(f"Đã gửi {images_sent} ảnh phòng.")
         return int(sent > 0)
+
+    async def _send_messenger_images(
+        self,
+        session: AsyncSession,
+        cfg: BotSettings,
+        page,
+        pane,
+        box,
+        s: dict,
+        key: str,
+        args: dict,
+        batch: dict[str, Any],
+        conv: Conversation,
+        image_paths: list[str],
+        prior_text_sent: int = 0,
+        log=None,
+    ) -> int:
+        _log = log or (lambda _m: None)
+        root = settings.images_dir.resolve()
+        allowed = {".jpg", ".jpeg", ".png", ".webp"}
+        files: list[str] = []
+        for raw in image_paths or []:
+            try:
+                path = Path(str(raw)).resolve()
+                path.relative_to(root)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if path.suffix.lower() in allowed and path.is_file() and str(path) not in files:
+                files.append(str(path))
+        files = files[:6]
+        if not files:
+            _log("Không có tệp ảnh phòng hợp lệ để gửi.")
+            return 0
+        file_input = pane.locator(
+            s.get("message_file_input", "input[type='file'][accept*='image'], input[type='file']")
+        )
+        if await file_input.count() == 0:
+            _log("Không tìm thấy ô chọn ảnh trong Messenger.")
+            return 0
+        preview_sel = s.get("message_attachment_preview", "img[src^='blob:']")
+        outgoing_reason = {"reason": "tin cuối do mình gửi hoặc không rõ người gửi"}
+
+        async def _clear_preview() -> None:
+            remove = pane.locator(
+                "[role='button'][aria-label^='Gỡ file đính kèm'], "
+                "[role='button'][aria-label*='Remove attachment' i], "
+                "[role='button'][aria-label*='attachment' i][aria-label*='Gỡ' i]"
+            )
+            try:
+                for _ in range(12):
+                    if await remove.count() == 0:
+                        break
+                    await remove.first.click(timeout=1500)
+                    await asyncio.sleep(0.2)
+            except PlaywrightError:
+                pass
+            try:
+                if await pane.locator(preview_sel).count() > 0:
+                    await page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+
+        async def _thread_safe(images_done: int) -> bool:
+            if _thread_id(page.url) != key:
+                return False
+            live_batch = await pane.evaluate(READ_THREAD, args)
+            if live_batch == batch:
+                return True
+            return images_done + prior_text_sent > 0 and live_batch == outgoing_reason
+
+        try:
+            is_multiple = bool(await file_input.first.evaluate("el => Boolean(el.multiple)"))
+        except PlaywrightError:
+            is_multiple = False
+        batches = [files] if is_multiple else [[path] for path in files]
+        sent_images = 0
+        for batch_files in batches:
+            await self._messenger_guard(session, cfg, page, s)
+            await session.refresh(conv)
+            if conv.bot_paused:
+                _log("Người thật đã tiếp quản, dừng gửi ảnh.")
+                break
+            if bool(_normalize_reply_words(await box.inner_text())):
+                _log("Có bản nháp trong ô nhập, dừng gửi ảnh.")
+                break
+            if not await _thread_safe(sent_images):
+                _log("Hội thoại thay đổi trước khi gửi ảnh. Đã dừng.")
+                break
+            target = file_input.first
+            try:
+                await target.set_input_files(batch_files)
+                await pane.locator(preview_sel).first.wait_for(state="visible", timeout=8000)
+            except PlaywrightError:
+                _log("Không đính kèm hoặc không thấy bản xem trước ảnh. Bỏ gửi ảnh.")
+                await _clear_preview()
+                break
+            await asyncio.sleep(min(3.0, 1.0 + 0.35 * len(batch_files)))
+            await self._messenger_guard(session, cfg, page, s)
+            await session.refresh(conv)
+            if (
+                conv.bot_paused
+                or bool(_normalize_reply_words(await box.inner_text()))
+                or not await _thread_safe(sent_images)
+            ):
+                _log("Đã dừng trước khi gửi ảnh vì hội thoại thay đổi hoặc có bản nháp.")
+                await _clear_preview()
+                break
+            try:
+                await box.click(timeout=2000)
+            except PlaywrightError:
+                pass
+            await box.press("Enter")
+            deadline = monotonic() + 10.0
+            cleared = False
+            while monotonic() < deadline:
+                await asyncio.sleep(0.4)
+                try:
+                    if await pane.locator(preview_sel).count() == 0:
+                        cleared = True
+                        break
+                except PlaywrightError:
+                    cleared = True
+                    break
+            if not cleared:
+                _log("Bản xem trước ảnh vẫn còn, có thể ảnh chưa gửi được. Dừng gửi ảnh.")
+                await _clear_preview()
+                break
+            sent_images += len(batch_files)
+            session.add(
+                Message(
+                    conversation_id=conv.id,
+                    role="assistant",
+                    content=f"[Đã gửi {len(batch_files)} ảnh phòng]",
+                )
+            )
+            await session.commit()
+            if len(batches) > 1:
+                await asyncio.sleep(0.8)
+        return sent_images
 
 
 async def _upsert_lead_from_consultation(

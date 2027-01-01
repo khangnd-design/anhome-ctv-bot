@@ -160,13 +160,15 @@ def matches_rental_trigger(
 ) -> bool:
     text = (text or "").strip().casefold()
     words = _words(text)
+    if not trigger_enabled:
+        return bool(text) or is_existing_customer or (has_incoming_image and is_non_friend)
     if not is_non_friend and words in _GREETINGS:
         return False
     if is_existing_customer or (has_incoming_image and is_non_friend):
         return True
     if not text:
         return False
-    if not trigger_enabled or parse_budget_vnd(text) > 0 or extract_phone_numbers(text):
+    if parse_budget_vnd(text) > 0 or extract_phone_numbers(text):
         return True
     if re.search(r"\bchợ\b", text):
         return True

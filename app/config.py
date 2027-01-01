@@ -29,6 +29,7 @@ class AppConfig(BaseSettings):
     openai_base_url: str = ""
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
+    opencode_service_json: str = ""
 
     nhatrovn_base_url: str = "https://quanly.nhatrovn.vn/main/room-sale/init"
     nhatrovn_username: str = Field(default="", repr=False, exclude=True)

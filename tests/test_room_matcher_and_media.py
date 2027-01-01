@@ -665,3 +665,21 @@ async def test_dry_run_preserves_drafts_and_stops_on_disabled_photo_input(client
     assert len(clicks) == 1 and not await page.evaluate("window.submitted")
     assert await textbox.text_content() == ("Bản nháp của tôi" if case == "draft" else "")
     assert await photo.evaluate("el => el.files.length") == 0
+
+
+async def test_rank_matching_rooms_exposes_image_paths(sessions):
+    async with sessions() as db:
+        db.add(
+            Room(
+                source_post_id="img-room-1",
+                raw_caption="Phòng Quận 1 gần Lê Thị Riêng",
+                district="Quận 1",
+                price_vnd=4_200_000,
+                image_paths_json=json.dumps(["/tmp/a.jpg", "/tmp/b.jpg"]),
+            )
+        )
+        await db.commit()
+        rooms = (await db.scalars(select(Room))).all()
+        ranked = rank_matching_rooms(rooms, "phòng quận 1")
+        assert ranked[0]["image_count"] == 2
+        assert ranked[0]["image_paths"] == ["/tmp/a.jpg", "/tmp/b.jpg"]

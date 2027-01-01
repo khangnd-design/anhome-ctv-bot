@@ -59,6 +59,9 @@ def _same_app_destination(platform: str, current_url: str, target_url: str) -> b
             and re.match(r"^/messages/(?:e2ee/)?t(?:/|$)", cur.path)
         ):
             return True
+    if platform == "zalo":
+        if cur_host in {"chat.zalo.me", "id.zalo.me"} and tgt_host in {"chat.zalo.me", "id.zalo.me"}:
+            return True
     return False
 
 
