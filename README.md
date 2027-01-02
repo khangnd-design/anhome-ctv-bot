@@ -22,10 +22,10 @@ Create `.env` from `.env.example`, set a strong admin password and make `./data`
 
 ## Operator workflow
 
-1. Check the emergency pause and automation switches before signing in. An existing database retains its settings and approved work. Open the login windows for Zalo, Facebook, Muse Web and Nhatrovn as needed. Complete QR codes and security checks manually.
+1. Check the emergency pause and automation switches before signing in. An existing database retains its settings and approved work. Start 7ssCode / OpenCode locally for AI consultations. Open the login windows for Zalo, Facebook and Nhatrovn as needed. Muse Web also requires a login window when selected. Complete QR codes and security checks manually.
 2. Configure your contact details and destination Facebook groups in Settings. Import from [selected Zalo groups](docs/ZALO_GROUP_SCRAPER.md) or add a caption, address and multiple JPEG, PNG or WebP photos manually. Check the inferred price, address, photos and destination groups. Clear the all-matching-groups checkbox to specify a count.
 3. Review the queue. The dry run under the secondary actions menu opens the composer and prepares images and text. It stops before submission. Disable automatic posting first to prevent a scheduled post during review. Immediate publishing and scheduled approval are separate actions with real effects.
-4. For customer inquiries, the bot ranks available rooms by location and budget. A verified Zalo stranger can send up to two recent room photos or screenshots for a consultation. Muse Web can receive those images. Review your permissions before processing customer information. Greetings alone do not qualify an unverified Zalo inbox preview. Personal Messenger excludes friends and group conversations.
+4. For customer inquiries, the bot ranks available rooms by location and budget. A verified Zalo stranger can send up to two recent room photos or screenshots for a consultation. OpenCode and Muse Web support those attachments when available to the selected model. Review your permissions before processing customer information. Greetings alone do not qualify an unverified Zalo inbox preview. Personal Messenger excludes friends and group conversations.
 5. Review contact details, exact location and viewing time before approving a lead. Enable portal submission, coordinator notifications or follow-ups only when ready. Review viewing outcomes and commissions in the dashboard.
 
 ## One-time Facebook group sync
@@ -42,7 +42,8 @@ When publishing, a missing composer can lead to a real join request. The running
 
 ## Operations
 
-- Muse Web is the default provider. Its browser access is serialized across channels. Alternative provider settings are available under the expandable AI section. Website selectors live in `config/selectors.yaml`.
+- 7ssCode / OpenCode local is the default provider, using `opencode/deepseek-v4.1-flash-free` at `http://127.0.0.1:28894`. Start the local service separately. The bot reads its password from `service.json` or the API Key setting. Set `OPENCODE_SERVICE_JSON` to override the file location. The shared model field accepts a custom model. A blank value or the legacy `gpt-4o-mini` value uses the OpenCode default.
+- Muse Web, Ollama and OpenAI-Compatible remain selectable in Settings. Existing databases retain their selected provider. Muse browser access is serialized across channels. Website selectors live in `config/selectors.yaml`. Docker users must configure an AI service reachable from inside the container or select Muse Web.
 - `GET /api/health` reports uptime, scheduler state, open browser count and daily post usage. This public check does not verify individual account sessions.
 - Protect `.env` and `data/`. Back up the entire data directory with the app stopped. It contains private messages, login profiles, room photos and the SQLite database. The application rotates `data/logs/bot.log` and removes temporary incoming and variant images older than 48 hours every six hours.
 

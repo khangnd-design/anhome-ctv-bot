@@ -14,5 +14,5 @@ if exist ".venv\setup-pending" (
     del ".venv\setup-pending" || exit /b 86
 )
 rem AppConfig reads APP_HOST and APP_PORT from the environment or .env.
-".venv\Scripts\python.exe" -c "from app.config import settings; import uvicorn; uvicorn.run('app.main:app', host=settings.app_host, port=settings.app_port, proxy_headers=False)"
+".venv\Scripts\python.exe" -c "from app.config import settings; import sys, uvicorn; blocked = settings.requires_admin_password and not settings.dashboard_admin_password; print('DASHBOARD_ADMIN_PASSWORD is required in Docker or on a non-loopback host.') if blocked else None; sys.exit(86) if blocked else uvicorn.run('app.main:app', host=settings.app_host, port=settings.app_port, proxy_headers=False)"
 exit /b %errorlevel%

@@ -667,3 +667,89 @@ def run(app, *, host, port, **kwargs):
     assert len((tmp_path / 'started').read_text().splitlines()) == 3
     log = (tmp_path / 'data/logs/watchdog.log').read_text()
     assert 'fails=2/2' in log and 'halted' in log
+
+
+def _isolated_windows_launcher(tmp_path):
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    for name in ('start.bat', 'start_vps.bat'):
+        shutil.copyfile(root / name, tmp_path / name)
+    scripts = tmp_path / '.venv' / 'Scripts'
+    scripts.mkdir(parents=True)
+    shutil.copyfile(sys.executable, scripts / 'python.exe')
+    (tmp_path / '.venv' / 'pyvenv.cfg').write_text(
+        'home = ' + sys.base_prefix + '\ninclude-system-site-packages = false\n', encoding='utf-8')
+    (tmp_path / 'app/services').mkdir(parents=True)
+    shutil.copyfile(root / 'app/config.py', tmp_path / 'app/config.py')
+    shutil.copyfile(root / 'app/services/instance_lock.py', tmp_path / 'app/services/instance_lock.py')
+    env = {k: v for k, v in os.environ.items() if k.upper() not in {
+        'APP_HOST', 'APP_PORT', 'DASHBOARD_ADMIN_PASSWORD', 'IN_DOCKER'
+    }}
+    env.update(PYTHONPATH=str(Path(sys.executable).parents[1] / 'Lib' / 'site-packages'),
+               WATCHDOG_MAX_FAILS='2', WATCHDOG_BASE_DELAY='0')
+    return root, env
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows batch launcher')
+def test_windows_watchdog_stops_on_missing_external_host_password(tmp_path):
+    _, env = _isolated_windows_launcher(tmp_path)
+    (tmp_path / '.env').write_text(
+        'APP_HOST=0.0.0.0\nAPP_PORT=9812\nDASHBOARD_ADMIN_PASSWORD=\n', encoding='utf-8')
+    (tmp_path / 'uvicorn.py').write_text(
+        "from pathlib import Path\ndef run(*args, **kwargs): Path('started').touch()\n", encoding='utf-8')
+    result = subprocess.run(['cmd.exe', '/d', '/c', 'start_vps.bat'], cwd=tmp_path,
+                            capture_output=True, timeout=20, env=env, check=False)
+    assert result.returncode == 86, result.stderr
+    assert not (tmp_path / 'started').exists()
+    assert 'exit 86' in (tmp_path / 'data/logs/watchdog.log').read_text()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows batch launcher')
+def test_windows_duplicate_watchdog_preserves_active_instance(tmp_path):
+    from app.services.instance_lock import acquire_instance_lock, release_instance_lock
+
+    root, env = _isolated_windows_launcher(tmp_path)
+    (tmp_path / '.env').write_text('APP_HOST=localhost\nAPP_PORT=9812\n', encoding='utf-8')
+    (tmp_path / 'data/browser_profiles').mkdir(parents=True)
+    (tmp_path / 'uvicorn.py').write_text(
+        "from pathlib import Path\nfrom app.services.instance_lock import acquire_instance_lock\n"
+        "def run(*args, **kwargs):\n"
+        "    with Path('started').open('a') as f: f.write('attempt\\n')\n"
+        "    acquire_instance_lock(Path('data/bot.lock'))\n", encoding='utf-8')
+    wrapper = tmp_path / 'scripts' / 'cleanup_orphan_browsers.ps1'
+    wrapper.parent.mkdir()
+    cleanup = str(root / 'scripts/cleanup_orphan_browsers.ps1').replace("'", "''")
+    python = str(tmp_path / '.venv/Scripts/python.exe').replace("'", "''")
+    probe = (
+        'from pathlib import Path; from app.services.instance_lock import acquire_instance_lock\n'
+        "try:\n    acquire_instance_lock(Path('data/bot.lock'))\n"
+        'except RuntimeError:\n    raise SystemExit(1)\n'
+    ).replace("'", "''")
+    wrapper.write_text(
+        "param([string]$ProfileRoot)\n"
+        "function Get-CimInstance { [pscustomobject]@{ CommandLine=$ProfileRoot; ProcessId=67890 } }\n"
+        "function Stop-Process { param($Id, [switch]$Force, $ErrorAction) "
+        "& '" + python + "' -c '" + probe + "' 2>$null; "
+        "[IO.File]::WriteAllText((Join-Path (Get-Location) 'browser-killed'), [string]$LASTEXITCODE) }\n"
+        "& '" + cleanup + "' -ProfileRoot $ProfileRoot\nexit $LASTEXITCODE\n", encoding='utf-8')
+    held = acquire_instance_lock(tmp_path / 'data/bot.lock')
+    try:
+        result = subprocess.run(['cmd.exe', '/d', '/c', 'start_vps.bat'], cwd=tmp_path,
+                                capture_output=True, timeout=25, env=env, check=False)
+        assert result.returncode == 86, result.stderr
+        assert not (tmp_path / 'browser-killed').exists()
+        assert (tmp_path / 'started').read_text().splitlines() == ['attempt']
+        with pytest.raises(RuntimeError, match='Another bot instance'):
+            acquire_instance_lock(tmp_path / 'data/bot.lock')
+    finally:
+        release_instance_lock(held)
+    # With no running owner, cleanup is allowed and retains the exclusive lock
+    # while the simulated process is stopped, preventing a concurrent startup.
+    cleaned = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(wrapper),
+                              '-ProfileRoot', str(tmp_path / 'data/browser_profiles')], cwd=tmp_path,
+                             capture_output=True, timeout=20, env=env, check=False)
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert (tmp_path / 'browser-killed').read_text() == '1'
+    released = acquire_instance_lock(tmp_path / 'data/bot.lock')
+    release_instance_lock(released)

@@ -241,6 +241,33 @@ def _normalize_for_match(text: str) -> str:
     return re.sub(r"\s+", " ", norm).strip()
 
 
+_POSTING_HINT = re.compile(r"^[\W_]*(?:dang\s+bai|rai\s+cmt|cmt\s+dao|goi\s+y\s+dang)\b")
+
+
+def strip_internal_posting_hints(text: str) -> str:
+    """Remove source-only posting instructions while keeping the public room content."""
+    lines = (text or "").splitlines(keepends=True)
+    kept = [line for line in lines if not _POSTING_HINT.search(strip_vn_accents(line))]
+    return "".join(kept).rstrip() if len(kept) != len(lines) else (text or "")
+
+
+def _districts_in_order(text: str) -> list[str]:
+    normalized = _normalize_for_match(text)
+    normalized = re.sub(r"\bq(?:uan)?\s*(\d{1,2})\b", r"quan \1", normalized)
+    normalized = re.sub(r"\b(?:td|t d|thuduc)\b", "thu duc", normalized)
+    aliases = {term.replace(" ", ""): term for term in DISTRICT_MATCH_TOKENS if not term.startswith("quan ")}
+    for alias, district in aliases.items():
+        normalized = re.sub(rf"\b{re.escape(alias)}\b", district, normalized)
+    pattern = "|".join(re.escape(term) for term in sorted(DISTRICT_MATCH_TOKENS, key=len, reverse=True))
+    return list(dict.fromkeys(re.findall(rf"\b(?:{pattern})\b", normalized)))
+
+
+def extract_suggested_posting_districts(text: str) -> list[str]:
+    """Read district hints in source order, without inferring hints from the room address."""
+    hints = "\n".join(line for line in (text or "").splitlines() if _POSTING_HINT.search(strip_vn_accents(line)))
+    return _districts_in_order(hints)
+
+
 def _contains_any(norm_text: str, phrases: tuple[str, ...], whole_words: tuple[str, ...] = ()) -> bool:
     if not norm_text:
         return False
@@ -370,7 +397,7 @@ def classify_fb_group(url: str, name: str = "") -> TargetGroupInfo:
 
 def detect_source_zone(caption: str = "", region: str = "", district: str = "") -> str:
     """Detect source posting zone (`thu_duc_binh_duong`, `sai_gon`, or `ha_noi`)."""
-    combined = _normalize_for_match(f"{district} {caption}")
+    combined = _normalize_for_match(f"{district} {strip_internal_posting_hints(caption)}")
     region_norm = _normalize_for_match(region)
 
     if _contains_any(combined, THU_DUC_BINH_DUONG_KEYWORDS) or "binh duong" in region_norm:
@@ -383,8 +410,7 @@ def detect_source_zone(caption: str = "", region: str = "", district: str = "") 
 
 
 def _extract_caption_districts(text: str) -> set[str]:
-    norm = _normalize_for_match(text)
-    return {tok for tok in DISTRICT_MATCH_TOKENS if _contains_any(norm, (tok,))}
+    return set(_districts_in_order(text))
 
 
 def select_target_groups_for_zone(
@@ -402,21 +428,36 @@ def select_target_groups_for_zone(
     meta_map = meta or {}
     infos = [classify_fb_group(url, meta_map.get(url, "")) for url in urls if url.strip()]
     allowed = {
-        "sai_gon": {"sai_gon": 1, "thu_duc_binh_duong": 2, "generic": 3},
-        "thu_duc_binh_duong": {"thu_duc_binh_duong": 1},
-        "ha_noi": {"ha_noi": 1, "generic": 3},
-    }.get(zone, {})
-    districts = _extract_caption_districts(f"{district} {caption}")
-    tiers: dict[tuple[int, int], list[TargetGroupInfo]] = {}
+        "sai_gon": {"sai_gon", "thu_duc_binh_duong", "generic"},
+        "thu_duc_binh_duong": {"thu_duc_binh_duong"},
+        "ha_noi": {"ha_noi", "generic"},
+    }.get(zone, set())
+    suggested = extract_suggested_posting_districts(caption)
+    # An explicit room district wins over incidental nearby districts in the copy.
+    districts = _extract_caption_districts(district) or _extract_caption_districts(strip_internal_posting_hints(caption))
+    tiers: dict[tuple[int, int, int], list[TargetGroupInfo]] = {}
     for info in infos:
+        suggestion_rank = 0
         if zone == "all":
             geo = 0
         elif info.bucket in allowed:
-            exact = districts and _contains_any(_normalize_for_match(info.name), tuple(districts))
-            geo = 0 if exact else allowed[info.bucket]
+            group_districts = _extract_caption_districts(info.name)
+            suggestion_rank = next((i for i, term in enumerate(suggested) if term in group_districts), len(suggested))
+            if suggestion_rank < len(suggested):
+                geo = 0
+            elif districts & group_districts:
+                geo = 1
+            elif info.bucket != zone:
+                geo = 4
+            elif group_districts:
+                geo = 3
+            else:
+                geo = 2
+            if geo != 0:
+                suggestion_rank = 0
         else:
             continue
-        tiers.setdefault((TIER_RANK[info.tier], geo), []).append(info)
+        tiers.setdefault((TIER_RANK[info.tier], geo, suggestion_rank), []).append(info)
 
     ordered: list[TargetGroupInfo] = []
     for key in sorted(tiers):

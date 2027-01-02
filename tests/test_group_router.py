@@ -30,6 +30,15 @@ from app.services.phongtro_club import (
 )
 from app.workers.facebook_worker import FacebookWorker
 
+HINT_SAMPLE = (
+    "📍Hoàng Văn Thụ giao Sầm Sơn - Phường 2 - Tân Bình\n\n"
+    "#3tr190k  gác, bancol máy lạnh\n\n"
+    "* GIỜ GIẤC TỰ DO, Máy giặt chung\n\n"
+    "Ngay sân bay thuận tiện di chuyển các quận lân cận\n\n"
+    "📲 0798366897 zalo cho Lam\n"
+    "ĐĂNG BÀI - RẢI CMT DẠO 👉🏻 Tân Bình - Tân Phú - quận 10"
+)
+
 SAMPLE_GROUPS = [
     ("https://web.facebook.com/groups/PhongTroThuDuc/", ""),
     ("https://web.facebook.com/groups/phongtrothudau1/", ""),
@@ -349,7 +358,7 @@ def test_club_catalog_and_canonical_lookup():
 
 
 @pytest.mark.parametrize(("zone", "district", "expected"), [
-    ("sai_gon", "Tân Phú", [4, 3, 1, 2, 0]),
+    ("sai_gon", "Tân Phú", [4, 3, 0, 1, 2]),
     ("thu_duc_binh_duong", "Thủ Đức", [2, 1]),
     ("ha_noi", "Cầu Giấy", [6, 5, 0]),
     ("all", "", list(range(8))),
@@ -367,9 +376,11 @@ def test_club_priority_before_geography_and_limit(zone, district, expected):
     assert [g.url for g in select_target_groups_for_zone(urls, meta, zone, district=district, limit=3)] == ordered[:3]
     shuffled = select_target_groups_for_zone(urls, meta, zone, district=district,
                                              shuffle_within_tier=True, rng=random.Random(42))
-    assert [(g.tier, g.bucket if zone != "all" else None) for g in shuffled] == [
-        (g.tier, g.bucket if zone != "all" else None) for g in result
-    ]
+    assert [g.tier for g in shuffled] == [g.tier for g in result]
+    if zone == "sai_gon":
+        for start in (0, 5, 10):
+            assert [g.url for g in shuffled[start:start+2]] == ordered[start:start+2]
+            assert {g.url for g in shuffled[start+2:start+5]} == set(ordered[start+2:start+5])
     if zone != "all":
         for a, b in zip(result, shuffled, strict=True):
             if a.name == district:
@@ -380,6 +391,92 @@ def test_quan_1_does_not_match_quan_11():
     urls = ["https://facebook.com/groups/a/", "https://facebook.com/groups/b/"]
     meta = {urls[0]: "Quận 11", urls[1]: "Quận 1"}
     assert select_target_groups_for_zone(urls, meta, "sai_gon", district="Quận 1")[0].url == urls[1]
+
+
+@pytest.mark.parametrize("hint", [
+    "ĐĂNG BÀI - RẢI CMT DẠO 👉🏻 Tân Bình - Tân Phú - quận 10",
+    "dang bai rai cmt dao -> TAN BINH - tan phu - q.10",
+    "RẢI CMT ➡️ Tân Bình, Tân Phú, Q10",
+    "cmt dạo: Tân Bình - Tân Phú - q10",
+    "GỢI Ý ĐĂNG Tân Bình / Tân Phú / quận 10",
+])
+def test_posting_hint_districts_keep_order_and_word_boundaries(hint):
+    from app.services import group_router
+    assert group_router.extract_suggested_posting_districts(hint) == ["tan binh", "tan phu", "quan 10"]
+    assert group_router.extract_suggested_posting_districts(HINT_SAMPLE) == ["tan binh", "tan phu", "quan 10"]
+    assert group_router.extract_suggested_posting_districts("Đăng bài 👉 tđ, thủ đức, Q11, q.1, bình thạnh") == [
+        "thu duc", "quan 11", "quan 1", "binh thanh"
+    ]
+    assert group_router.extract_suggested_posting_districts("Phòng Tân Phú, khách có thể đăng bài trong nhóm") == []
+
+
+def test_suggested_districts_precede_room_and_city_within_each_tier():
+    entries = load_phongtro_club_groups()
+    labels = ["Quận 11", "Tân Phú", "PHÒNG TRỌ TP.HCM", "Bình Thạnh", "Quận 10", "Tân Bình",
+              "Cần Giờ", "Thủ Đức", "Nhà trọ", "Quận 1", "Hà Nội"]
+    by_tier = {tier: [e["url"] for e in entries if e["type"] == tier][:len(labels)] for tier in ("vip", "free")}
+    by_tier["regular"] = [f"https://facebook.com/groups/priority{i}/" for i in range(len(labels))]
+    urls = by_tier["vip"] + by_tier["regular"] + by_tier["free"]
+    meta = dict(zip(urls, labels * 3, strict=True))
+    expected = [by_tier[t][i] for t in ("free", "regular", "vip") for i in (5, 1, 4, 3, 2, 0, 6, 9, 7, 8)]
+    found = select_target_groups_for_zone(urls, meta, "sai_gon", caption=HINT_SAMPLE, district="Bình Thạnh")
+    assert [g.url for g in found] == expected
+    for seed in range(3):
+        shuffled = select_target_groups_for_zone(urls, meta, "sai_gon", caption=HINT_SAMPLE, district="Bình Thạnh",
+                                                 shuffle_within_tier=True, rng=random.Random(seed))
+        for start in (0, 10, 20):
+            assert [g.url for g in shuffled[start:start+5]] == expected[start:start+5]
+            assert {g.url for g in shuffled[start+5:start+8]} == set(expected[start+5:start+8])
+            assert {g.url for g in shuffled[start+8:start+10]} == set(expected[start+8:start+10])
+
+
+def test_room_location_remains_source_zone_when_hint_mentions_another_zone():
+    assert detect_source_zone("Phòng Tân Bình 3tr\nĐăng bài 👉 Thủ Đức", region="Hồ Chí Minh") == "sai_gon"
+
+
+async def test_manual_caption_and_queue_sync_use_original_posting_hints(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'hints.db').as_posix()}")
+    await init_db(engine)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def database():
+        async with factory() as db:
+            yield db
+
+    labels = ["Cần Giờ", "PHÒNG TRỌ TP.HCM", "Tân Bình", "Tân Phú", "Quận 10", "Quận 1"]
+    urls = [f"https://facebook.com/groups/manualhint{i}/" for i in range(6)]
+    expected = [urls[i] for i in (2, 3, 4, 1, 0, 5)]
+    app.dependency_overrides[get_db] = database
+    try:
+        async with factory() as db:
+            cfg = await db.get(BotSettings, 1)
+            assert cfg
+            cfg.ctv_name, cfg.ctv_phone = "An", "0901234567"
+            cfg.target_fb_groups_json = json.dumps(urls)
+            cfg.target_fb_group_meta_json = json.dumps(dict(zip(urls, labels, strict=True)))
+            cfg.golden_hours_enabled = False
+            cfg.min_delay_minutes = cfg.max_delay_minutes = 7
+            await db.commit()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            response = await http.post("/api/rooms/manual", data={
+                "raw_caption": HINT_SAMPLE, "replace_contact_name": "on", "queue_all_matched": "on",
+            })
+            assert response.status_code == 303
+        async with factory() as db:
+            room = (await db.scalars(select(Room))).one()
+            assert room.raw_caption == HINT_SAMPLE and room.price_vnd == 3_190_000
+            assert "ĐĂNG BÀI" not in room.spun_caption and room.spun_caption.endswith("0901234567 zalo cho An")
+            posts = list(await db.scalars(select(PostQueue).order_by(PostQueue.scheduled_at)))
+            assert [post.target_group_url for post in posts] == expected
+            assert all(post.caption_to_post == room.spun_caption for post in posts)
+            await sync_phongtro_club_and_reprioritize(db)
+            posts = list(await db.scalars(select(PostQueue).order_by(PostQueue.scheduled_at)))
+            assert [p.target_group_url for p in posts if get_group_priority_tier(p.target_group_url) == "regular"] == expected
+            assert all("ĐĂNG BÀI" not in p.caption_to_post for p in posts)
+            assert room.raw_caption == HINT_SAMPLE
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        await engine.dispose()
 
 
 @pytest.mark.parametrize("golden", [True, False])

@@ -1,19 +1,116 @@
-import base64
 import json
+import re
 
 import httpx
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.config import AppConfig, settings
+from app.db.database import get_db, init_db
 from app.db.models import BotSettings
+from app.main import app
 from app.scheduler import build_llm_service, uses_muse_web
 from app.services.llm_provider import (
     DEFAULT_OPENCODE_MODEL,
     DEFAULT_OPENCODE_URL,
     LLMService,
+    MuseWebBackend,
+    OllamaBackend,
+    OpenAICompatibleBackend,
     OpencodeBackend,
     parse_opencode_model_ref,
     strip_opencode_agent_banner,
 )
+
+
+def test_default_config_builds_local_opencode_without_muse(monkeypatch):
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    config = AppConfig(_env_file=None)
+    assert config.llm_provider == "opencode"
+    cfg = BotSettings(llm_provider="", openai_base_url="", openai_api_key="", openai_model="")
+    backend = build_llm_service(cfg).backend
+    assert isinstance(backend, OpencodeBackend)
+    assert not uses_muse_web(cfg)
+    assert backend.model == "opencode/deepseek-v4.1-flash-free"
+
+
+@pytest.fixture
+async def isolated_settings_database(monkeypatch):
+    from app.db import database
+
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.setattr(database, "settings", AppConfig(_env_file=None))
+    monkeypatch.setattr(settings, "dashboard_admin_password", "")
+    monkeypatch.setattr(settings, "app_host", "127.0.0.1")
+    monkeypatch.setattr(settings, "in_docker", False)
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    await init_db(engine)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def override_db():
+        async with sessions() as session:
+            yield session
+
+    previous = app.dependency_overrides.copy()
+    app.dependency_overrides[get_db] = override_db
+    try:
+        yield engine, sessions
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
+        await engine.dispose()
+
+
+async def test_new_database_and_model_rows_default_to_opencode(isolated_settings_database):
+    _, sessions = isolated_settings_database
+    async with sessions() as session:
+        seeded = await session.get(BotSettings, 1)
+        assert seeded and seeded.llm_provider == "opencode"
+        plain = BotSettings(id=2)
+        session.add(plain)
+        await session.commit()
+        assert plain.llm_provider == "opencode"
+
+
+@pytest.mark.parametrize("provider,model,backend", [
+    ("muse_web", "gpt-4o-mini", MuseWebBackend),
+    ("ollama", "gpt-4o-mini", OllamaBackend),
+    ("openai_compatible", "gpt-4o-mini", OpenAICompatibleBackend),
+    ("opencode", "opencode/deepseek-v4.1-flash-free", OpencodeBackend),
+])
+async def test_saved_provider_can_be_selected_and_survives_init(
+    isolated_settings_database, provider, model, backend
+):
+    engine, sessions = isolated_settings_database
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        result = await client.post("/api/settings", data={
+            "llm_provider": provider, "openai_base_url": "http://localhost:54321/v1", "openai_model": model,
+        })
+        assert result.status_code == 303
+        await init_db(engine)
+        async with sessions() as session:
+            cfg = await session.get(BotSettings, 1)
+            assert cfg and cfg.llm_provider == provider
+            service = build_llm_service(cfg)
+            assert isinstance(service.backend, backend)
+            if provider in {"opencode", "openai_compatible"}:
+                assert service.backend.model == model
+        response = await client.get("/")
+        assert response.status_code == 200
+        assert re.search(rf'<option value="{provider}"\s+selected\b', response.text)
+
+
+async def test_settings_form_defaults_select_opencode_and_dashboard_labels(isolated_settings_database):
+    _, sessions = isolated_settings_database
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        result = await client.post("/api/settings", data={"ctv_name": "CTV"})
+        assert result.status_code == 303
+        async with sessions() as session:
+            cfg = await session.get(BotSettings, 1)
+            assert cfg and cfg.llm_provider == "opencode"
+        html = (await client.get("/")).text
+        assert re.search(r'<option value="opencode"\s+selected[^>]*>[^<]*Mặc định', html)
+        assert not re.search(r'<option value="muse_web"[^>]*>[^<]*Mặc định', html)
 
 
 def test_strip_opencode_agent_banner():
@@ -55,6 +152,7 @@ def test_build_llm_service_routes_opencode_provider():
     cfg.openai_model = "freepi/deepseek-v4.1-flash"
     cfg.openai_api_key = "explicit-key"
     service = build_llm_service(cfg)
+    assert isinstance(service.backend, OpencodeBackend)
     assert service.backend.base_url == "http://127.0.0.1:29999"
     assert service.backend.model == "freepi/deepseek-v4.1-flash"
     assert service.backend.api_key == "explicit-key"
@@ -69,6 +167,7 @@ async def test_opencode_backend_generate_uses_service_password_and_attaches_imag
     requests: list[tuple[str, str, dict]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Basic b3BlbmNvZGU6c2VjcmV0LXB3"
         body = json.loads(request.content.decode("utf-8")) if request.content else {}
         requests.append((request.method, request.url.path, body))
         if request.method == "POST" and request.url.path == "/api/session":
@@ -97,7 +196,6 @@ async def test_opencode_backend_generate_uses_service_password_and_attaches_imag
     )
     assert result == '{"message": "Da em nhan roi"}'
 
-    expected_auth = "Basic " + base64.b64encode(b"opencode:secret-pw").decode("ascii")
     methods = [(m, p) for m, p, _ in requests]
     assert methods == [
         ("POST", "/api/session"),

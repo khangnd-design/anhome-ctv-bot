@@ -530,6 +530,7 @@ async def test_scheduler_pauses_muse_polls_when_muse_needs_attention(sessions, m
     monkeypatch.setattr(scheduler.zalo_worker, "poll_zalo_messages", zalo_poll)
     async with sessions() as db:
         cfg = await db.get(BotSettings, 1)
+        cfg.llm_provider = "muse_web"
         cfg.auto_reply_fb_messenger = True
         muse = await db.get(PlatformStatus, "muse_web")
         muse.status = "needs_attention"
@@ -564,6 +565,7 @@ async def test_llm_test_endpoint_tracks_muse_status(client, sessions, monkeypatc
     llm.consult_customer.return_value = ConsultationResult(reply_messages=["Dạ"])
     monkeypatch.setattr("app.main.build_llm_service", lambda cfg: llm)
     async with sessions() as db:
+        (await db.get(BotSettings, 1)).llm_provider = "muse_web"
         (await db.get(PlatformStatus, "muse_web")).status = "needs_attention"
         await db.commit()
 

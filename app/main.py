@@ -364,7 +364,7 @@ async def save_settings(
     max_posts_per_day: int = Form(10),
     min_delay_minutes: int = Form(15),
     max_delay_minutes: int = Form(45),
-    llm_provider: str = Form("muse_web"),
+    llm_provider: str = Form("opencode"),
     muse_web_url: str = Form("https://muse.ai"),
     ollama_base_url: str = Form("http://localhost:11434"),
     ollama_model: str = Form("qwen2.5:7b"),
@@ -392,7 +392,7 @@ async def save_settings(
     cfg.max_posts_per_day = max(1, min(max_posts_per_day, 50))
     cfg.min_delay_minutes = max(5, min_delay_minutes)
     cfg.max_delay_minutes = max(cfg.min_delay_minutes, max_delay_minutes)
-    cfg.llm_provider = llm_provider.strip() or "muse_web"
+    cfg.llm_provider = llm_provider.strip() or "opencode"
     cfg.muse_web_url = muse_web_url.strip() or "https://muse.ai"
     cfg.ollama_base_url = ollama_base_url.strip() or "http://localhost:11434"
     cfg.ollama_model = ollama_model.strip() or "qwen2.5:7b"

@@ -42,7 +42,7 @@ class BotSettings(Base):
     min_delay_minutes: Mapped[int] = mapped_column(Integer, default=15)
     max_delay_minutes: Mapped[int] = mapped_column(Integer, default=45)
 
-    llm_provider: Mapped[str] = mapped_column(String(32), default="muse_web")
+    llm_provider: Mapped[str] = mapped_column(String(32), default="opencode")
     muse_web_url: Mapped[str] = mapped_column(String(255), default="https://muse.ai")
     ollama_base_url: Mapped[str] = mapped_column(String(255), default="http://localhost:11434")
     ollama_model: Mapped[str] = mapped_column(String(80), default="qwen2.5:7b")

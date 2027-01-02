@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 def build_llm_service(cfg: BotSettings) -> LLMService:
-    provider = (cfg.llm_provider or "muse_web").lower()
+    provider = (cfg.llm_provider or "opencode").lower()
     if provider == "ollama":
         return LLMService(OllamaBackend(cfg.ollama_base_url, cfg.ollama_model))
     if provider == "opencode":
@@ -55,7 +55,7 @@ def build_llm_service(cfg: BotSettings) -> LLMService:
 
 def uses_muse_web(cfg: BotSettings) -> bool:
     """True when build_llm_service routes this configuration to Muse Web."""
-    provider = (cfg.llm_provider or "muse_web").lower()
+    provider = (cfg.llm_provider or "opencode").lower()
     if provider in {"ollama", "opencode"}:
         return False
     return not (provider == "openai_compatible" and cfg.openai_base_url)

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
+from app.services.group_router import strip_internal_posting_hints
 from app.services.room_matcher import (
     extract_address_line,
     parse_budget_vnd,
@@ -187,6 +188,12 @@ def parse_group_posts(messages: list[dict[str, Any]]) -> list[ParsedGroupPost]:
         if not has_images and is_emoji_separator(text):
             flush()
             continue
+        if block and text and not strip_internal_posting_hints(text).strip():
+            # Source admins can send posting directions after the album as a separate message.
+            block.append(message)
+            if caption:
+                caption += "\n" + text
+            continue
         is_caption = _valid_caption(text)
         if not (has_images or is_caption):
             continue
@@ -196,7 +203,11 @@ def parse_group_posts(messages: list[dict[str, Any]]) -> list[ParsedGroupPost]:
             image_first = has_images and not is_caption
         block.append(message)
         if is_caption:
-            caption = text
+            hints = [
+                msg["text"].strip() for msg in block[:-1]
+                if msg.get("text") and not strip_internal_posting_hints(msg["text"]).strip()
+            ]
+            caption = "\n".join([*hints, text])
     flush()
 
     for reply in messages:

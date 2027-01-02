@@ -879,3 +879,98 @@ async def test_image_download_rejects_ssrf_before_request(url):
     with pytest.raises(ValueError, match="Zalo CDN"):
         await ZaloGroupWorker(BrowserManager())._read_image_bytes(page, url)
     get.assert_not_awaited()
+
+
+@pytest.mark.parametrize("image_first", [True, False])
+@pytest.mark.parametrize("standalone", [True, False])
+async def test_real_sample_preserves_posting_hint_and_routes_without_publishing(
+    sessions, page, monkeypatch, image_first, standalone,
+):
+    from app.services.phongtro_club import load_phongtro_club_groups
+
+    caption = (
+        "📍Hoàng Văn Thụ giao Sầm Sơn - Phường 2 - Tân Bình\n\n"
+        "#3tr190k  gác, bancol máy lạnh\n\n"
+        "* GIỜ GIẤC TỰ DO, Máy giặt chung\n\n"
+        "Ngay sân bay thuận tiện di chuyển các quận lân cận\n\n"
+        " 📲 0798366897 zalo cho Lam"
+    )
+    numbered_district = "quận 11" if standalone else "quận 10"
+    hint = "ĐĂNG BÀI - RẢI CMT DẠO 👉🏻 Tân Bình - Tân Phú - " + numbered_district
+    source = caption if standalone else caption + "\n" + hint
+    text_html = message_html("caption", '<div class="card--text" style="white-space:pre-wrap">' + source + '</div>')
+    image_html = message_html(
+        "album", '<img width="80" height="80" src="https://photo.zdn.vn/one.png">'
+        '<img width="80" height="80" src="https://photo.zdn.vn/two.png">',
+    )
+    await prepare_group(
+        page, (image_html + text_html if image_first else text_html + image_html)
+        + (message_html("instruction", '<div class="card--text">' + hint + '</div>') if standalone else "")
+        + message_html("separator", '<div class="card--text">🌻🌻🌻🌻🌻</div>'),
+    )
+    catalog = load_phongtro_club_groups()
+    by_tier = {
+        tier: [item["url"] for item in catalog if item["type"] == tier][:5]
+        for tier in ("free", "vip")
+    }
+    by_tier["regular"] = [f"https://facebook.com/groups/test-posting-{i}/" for i in range(5)]
+    meta = {
+        url: label
+        for urls in by_tier.values()
+        for url, label in zip(urls, ["Tân Bình", "Tân Phú", numbered_district, "PHÒNG TRỌ TP.HCM", "Cần Giờ"], strict=True)
+    }
+    # Start in the reverse of the intended tier/geographic order.
+    urls = list(reversed(by_tier["vip"] + by_tier["regular"] + by_tier["free"]))
+    expected = by_tier["free"] + by_tier["regular"] + by_tier["vip"]
+    worker = ZaloGroupWorker(BrowserManager())
+    monkeypatch.setattr(worker, "_read_image_bytes", AsyncMock(return_value=png()))
+    async with sessions() as db:
+        cfg = await db.get(BotSettings, 1)
+        assert cfg is not None
+        cfg.ctv_name, cfg.ctv_phone = "Khang", "0847952922"
+        cfg.auto_replace_contact_name = True
+        cfg.target_fb_groups_json = json.dumps(urls)
+        cfg.target_fb_group_meta_json = json.dumps(meta)
+        group = {"name": "KHU SÀI GÒN", "url": "https://zalo.me/g/sg"}
+        result = await worker.import_messages(db, cfg, group, await worker.read_messages(page), page)
+        assert (result["imported"], result["incomplete"], result["errors"]) == (1, 0, 0)
+        room = (await db.scalars(select(Room))).one()
+        assert room.raw_caption == caption + "\n" + hint
+        assert room.district == "tan binh" and room.price_vnd == 3_190_000
+        assert "ĐĂNG BÀI" not in room.spun_caption and "RẢI CMT" not in room.spun_caption
+        assert "0798366897" not in room.spun_caption and "Lam" not in room.spun_caption
+        assert "0847952922" in room.spun_caption and "Khang" in room.spun_caption
+        assert "Hoàng Văn Thụ giao Sầm Sơn - Phường 2 - Tân Bình" in room.spun_caption
+        paths = json.loads(room.image_paths_json)
+        assert len(paths) == 2 and all(Path(path).is_file() for path in paths)
+        posts = list(await db.scalars(select(PostQueue).order_by(PostQueue.scheduled_at, PostQueue.id)))
+        assert [post.target_group_url for post in posts] == expected
+        assert all(post.caption_to_post == room.spun_caption for post in posts)
+        assert all(post.posted_at is None and post.status == "approved" for post in posts)
+        again = await worker.import_messages(db, cfg, group, await worker.read_messages(page), page)
+        assert (again["imported"], again["duplicates"]) == (0, 1)
+        assert await db.scalar(select(func.count(PostQueue.id))) == 15
+    assert await page.locator("#richInput").inner_text() == ""
+
+
+async def test_posting_hint_districts_do_not_replace_room_address(sessions, page, monkeypatch):
+    caption = "📍 18 Nguyễn Thị Thập, Quận 7\nPhòng trọ ban công, máy lạnh giá 4tr5"
+    hint = "ĐĂNG BÀI - RẢI CMT DẠO 👉🏻 Tân Bình - Tân Phú - quận 10"
+    await prepare_group(
+        page,
+        message_html("caption", '<div class="card--text" style="white-space:pre-wrap">' + caption + "\n" + hint + '</div>')
+        + message_html("photo", '<img width="80" height="80" src="https://photo.zdn.vn/one.png">'),
+    )
+    worker = ZaloGroupWorker(BrowserManager())
+    monkeypatch.setattr(worker, "_read_image_bytes", AsyncMock(return_value=png()))
+    async with sessions() as db:
+        cfg = await db.get(BotSettings, 1)
+        assert cfg is not None
+        group = {"name": "KHU SÀI GÒN", "url": "https://zalo.me/g/sg"}
+        result = await worker.import_messages(db, cfg, group, await worker.read_messages(page), page)
+        assert result["imported"] == 1
+        room = (await db.scalars(select(Room))).one()
+        assert room.district == "quan 7"
+        assert room.exact_address == "📍 18 Nguyễn Thị Thập, Quận 7"
+        assert room.raw_caption == caption + "\n" + hint
+        assert "ĐĂNG BÀI" not in room.spun_caption

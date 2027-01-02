@@ -151,3 +151,25 @@ def test_replace_zalo_cho_safety_negative_cases():
         replace_contact_info("📞 0901234567 - Zalo/Call", "0847952925", ctv_name="Nguyễn Duy Khang")
         == "📞 0847952925 - Zalo/Call"
     )
+
+
+def test_internal_posting_hint_is_removed_before_contact_replacement():
+    raw = (
+        "📍Hoàng Văn Thụ giao Sầm Sơn - Phường 2 - Tân Bình\n\n"
+        "#3tr190k  gác, bancol máy lạnh\n\n"
+        "* GIỜ GIẤC TỰ DO, Máy giặt chung\n\n"
+        "Ngay sân bay thuận tiện di chuyển các quận lân cận\n\n"
+        "📲 0798366897 zalo cho Lam\n"
+        "ĐĂNG BÀI - RẢI CMT DẠO 👉🏻 Tân Bình - Tân Phú - quận 10\n\n"
+    )
+    result = replace_contact_info(raw, "0901234567", ctv_name="An")
+    assert result.endswith("📲 0901234567 zalo cho An")
+    assert "Lam" not in result and "0798366897" not in result and "ĐĂNG BÀI" not in result
+    assert result.splitlines()[0] == raw.splitlines()[0]
+    assert "#3tr190k  gác, bancol máy lạnh" in result
+    from app.services.group_router import strip_internal_posting_hints
+    expected = raw[:raw.index("ĐĂNG BÀI")].rstrip()
+    assert strip_internal_posting_hints(raw) == expected
+    assert replace_contact_info(raw, "", replace_name=False) == expected
+    untouched = "Phòng cho thuê gần sân bay\nKhách được đăng bài tìm bạn ở ghép.\n📲 0798366897"
+    assert strip_internal_posting_hints(untouched) == untouched

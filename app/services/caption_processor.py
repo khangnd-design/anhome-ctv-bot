@@ -7,6 +7,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from app.services.group_router import strip_internal_posting_hints
+
 
 # Matches Vietnamese mobile/landline phone numbers (03x, 05x, 07x, 08x, 09x, 02x, +84...)
 # with optional dot/space/dash separators while avoiding monetary figures like 3.500.000.
@@ -187,7 +189,7 @@ def replace_contact_info(
     Only modifies names anchored to explicit contact labels or adjacent to phone numbers,
     so street names, districts, and landmarks remain untouched.
     """
-    updated = caption
+    updated = strip_internal_posting_hints(caption)
     clean_name = (ctv_name or "").strip()
 
     if replace_name and clean_name:

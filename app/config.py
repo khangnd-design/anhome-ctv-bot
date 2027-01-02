@@ -22,7 +22,7 @@ class AppConfig(BaseSettings):
     app_port: int = 8000
     database_url: str = f"sqlite+aiosqlite:///{(BASE_DIR / 'data' / 'anhome_bot.db').as_posix()}"
 
-    llm_provider: str = "muse_web"
+    llm_provider: str = "opencode"
     muse_web_url: str = "https://muse.ai"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:7b"

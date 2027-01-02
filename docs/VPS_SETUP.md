@@ -29,7 +29,7 @@ DASHBOARD_ADMIN_USERNAME=admin
 
 4. Chạy `.\start.bat`. Lần đầu script tạo `.venv` rồi cài `requirements.txt` và Playwright Chromium. Nếu cài đặt gián đoạn, xem lỗi trong cửa sổ và khắc phục trước khi chạy lại. Biến môi trường của tiến trình được ưu tiên hơn `.env`.
 5. Mở [Dashboard trên VPS](http://127.0.0.1:8000/). Kiểm tra các công tắc tự động, số điện thoại CTV, nhóm đích, lịch và giới hạn ngày. Tắt tự đăng trước khi thử thao tác chuẩn bị bài. **Đăng tự động ngay** có thể đăng thật. **Thao tác khác → Test thử (không đăng)** chỉ chuẩn bị nội dung trong trình soạn thảo.
-6. Mở từng trình duyệt đăng nhập từ Dashboard. Quét QR Zalo và hoàn tất xác minh Facebook, Muse Web, Nhatrovn nếu được yêu cầu. Có thể cấu hình riêng `NHATROVN_USERNAME` và `NHATROVN_PASSWORD` trong `.env`. Khi gặp CAPTCHA hoặc báo cần chú ý, kiểm tra thủ công. Tránh dùng tab của bot để làm việc khác vì bot tự đóng tab phụ.
+6. Chạy dịch vụ 7ssCode / OpenCode trên VPS bằng cùng tài khoản Windows để dùng AI mặc định. Địa chỉ mặc định là `http://127.0.0.1:28894`, model `opencode/deepseek-v4.1-flash-free`. Để trống API Key để đọc mật khẩu local từ `service.json`; có thể đổi đường dẫn bằng `OPENCODE_SERVICE_JSON`. Muse Web, Ollama và OpenAI-Compatible vẫn chọn được trong Cài đặt. Mở trình duyệt đăng nhập Zalo, Facebook, Nhatrovn và Muse Web nếu chọn Muse. Có thể cấu hình riêng `NHATROVN_USERNAME` và `NHATROVN_PASSWORD` trong `.env`. Khi gặp CAPTCHA hoặc báo cần chú ý, kiểm tra thủ công. Tránh dùng tab của bot để làm việc khác vì bot tự đóng tab phụ.
 7. Sau khi kiểm tra, dừng tiến trình bằng Ctrl+C, đợi cửa sổ trình duyệt của bot đóng rồi chạy `.\start_vps.bat`. Khi tiến trình con thoát với mã khác 0, watchdog ghi thời gian và mã lỗi vào `data\logs\watchdog.log` (xoay ở 1 MiB), chờ 5 giây rồi tăng dần 15 giây, 30 giây, 120 giây và tối đa 300 giây giữa các lần khởi động lại. Mã 0 kết thúc vòng lặp. Sau 8 lần lỗi liên tiếp watchdog dừng hẳn; lỗi cài đặt/cấu hình của `start.bat` trả mã 86 để watchdog dừng ngay. Sửa nguyên nhân rồi chạy lại `start_vps.bat`. Trước mỗi lần khởi động lại sau lỗi, watchdog dọn tiến trình Chrome/Chromium mồ côi dùng hồ sơ trong `data\browser_profiles`. Chỉ một tiến trình được chạy trên mỗi thư mục dữ liệu qua khóa `data\bot.lock`; tiến trình thứ hai thoát ngay khi khởi động.
 
 ### Tự chạy bằng Task Scheduler
@@ -66,7 +66,7 @@ chmod 600 .env
 if [ ! -d data ]; then sudo install -d -o 1000 -g 1000 -m 700 data; fi
 ```
 
-Điền `DASHBOARD_ADMIN_PASSWORD` vào `.env` trước khi khởi động. Compose đặt múi giờ `Asia/Ho_Chi_Minh`, gắn `./data:/app/data`, cấp `shm_size: 1gb` và tự khởi động lại theo `unless-stopped`. Chỉ cổng `127.0.0.1:8000` trên máy chủ được chuyển tiếp vào container.
+Điền `DASHBOARD_ADMIN_PASSWORD` vào `.env` trước khi khởi động. Image không cài kèm dịch vụ OpenCode. Khi chọn OpenCode, cấu hình URL dịch vụ AI mà container truy cập được cùng API Key hoặc file `service.json` được gắn vào container. Có thể chọn Muse Web trong Cài đặt. Compose đặt múi giờ `Asia/Ho_Chi_Minh`, gắn `./data:/app/data`, cấp `shm_size: 1gb` và tự khởi động lại theo `unless-stopped`. Chỉ cổng `127.0.0.1:8000` trên máy chủ được chuyển tiếp vào container.
 
 ```bash
 docker compose config --quiet

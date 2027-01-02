@@ -313,3 +313,53 @@ def test_cost_and_amenity_signals_accept_room_details_without_price(caption):
 )
 def test_amenity_matching_ignores_questions_repeated_words_and_chatter(text):
     assert parse_group_posts([message("noise", text), message("photo", images=["room.jpg"])]) == []
+
+
+HINTED_SAMPLE = (
+    "📍Hoàng Văn Thụ giao Sầm Sơn - Phường 2 - Tân Bình\n\n"
+    "#3tr190k  gác, bancol máy lạnh\n\n"
+    "* GIỜ GIẤC TỰ DO, Máy giặt chung\n\n"
+    "Ngay sân bay thuận tiện di chuyển các quận lân cận\n\n"
+    " 📲 0798366897 zalo cho Lam"
+)
+
+
+@pytest.mark.parametrize("image_first", [True, False])
+@pytest.mark.parametrize("standalone", [True, False])
+def test_posting_hint_stays_with_room_before_separator(image_first, standalone):
+    hint = "ĐĂNG BÀI - RẢI CMT DẠO 👉🏻 Tân Bình - Tân Phú - quận 11"
+    caption = HINTED_SAMPLE if standalone else HINTED_SAMPLE + "\n" + hint
+    items = [message("photo", images=["a.jpg", "b.jpg"]), message("caption", caption)]
+    if not image_first:
+        items.reverse()
+    if standalone:
+        items.append(message("posting-hint", hint))
+    posts = parse_group_posts(
+        items + [message("separator", "🌻🌻🌻🌻🌻"), message("next-room", OTHER),
+                 message("next-photo", images=["other.jpg"])]
+    )
+    assert len(posts) == 2
+    assert posts[0].raw_caption == HINTED_SAMPLE + "\n" + hint
+    assert posts[0].image_urls == ["a.jpg", "b.jpg"]
+    assert ("posting-hint" in posts[0].message_ids) is standalone
+    assert posts[1].raw_caption == OTHER
+    assert posts[1].image_urls == ["other.jpg"]
+
+
+def test_posting_hint_alone_is_not_a_room_or_next_room_caption():
+    hint = "ĐĂNG BÀI - RẢI CMT DẠO 👉 Tân Bình - Tân Phú - quận 11"
+    assert parse_group_posts([message("hint", hint), message("photo", images=["a.jpg"])]) == []
+    posts = parse_group_posts([message("hint", hint), message("separator", "🌻🌻🌻"),
+                              message("caption", CAPTION), message("photo", images=["b.jpg"])])
+    assert len(posts) == 1 and posts[0].raw_caption == CAPTION
+
+
+def test_posting_hint_between_album_and_caption_is_kept_with_same_room():
+    hint = "GỢI Ý ĐĂNG ➡️ Tân Phú - Q11"
+    posts = parse_group_posts([
+        message("photo", images=["room.jpg"]), message("hint", hint),
+        message("caption", HINTED_SAMPLE), message("separator", "🌻🌻🌻"),
+    ])
+    assert len(posts) == 1
+    assert posts[0].raw_caption == hint + "\n" + HINTED_SAMPLE
+    assert posts[0].message_ids == ["photo", "hint", "caption"]

@@ -38,7 +38,13 @@ if %FAILS% GEQ %MAX_FAILS% (
 
 >>"%LOG%" echo [%NOW%] Server exit code %result% ^(fails=%FAILS%/%MAX_FAILS%^). Restarting in %DELAY%s.
 
-if exist "%CLEANUP%" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%CLEANUP%" -ProfileRoot "%~dp0data\browser_profiles" >nul 2>nul
+if exist "%CLEANUP%" (
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%CLEANUP%" -ProfileRoot "%~dp0data\browser_profiles" >nul 2>nul
+    if errorlevel 86 (
+        >>"%LOG%" echo [%NOW%] Another bot instance owns the browser profiles ^(exit 86^). Watchdog halted.
+        exit /b 86
+    )
+)
 
 powershell.exe -NoProfile -NonInteractive -Command "Start-Sleep -Seconds %DELAY%" || exit /b 1
 

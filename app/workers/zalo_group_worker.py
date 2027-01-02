@@ -31,6 +31,7 @@ from app.services.group_router import (
     DISTRICT_MATCH_TOKENS,
     load_group_meta,
     select_target_groups_for_zone,
+    strip_internal_posting_hints,
 )
 from app.services.room_matcher import extract_address_line, strip_vn_accents
 from app.services.zalo_group_config import (
@@ -461,11 +462,12 @@ class ZaloGroupWorker:
                         cfg.ctv_name,
                         replace_name=cfg.auto_replace_contact_name,
                     )
+                    room_caption = strip_internal_posting_hints(post.raw_caption)
                     district = next(
                         (
                             token
                             for token in DISTRICT_MATCH_TOKENS
-                            if re.search(r"\b" + re.escape(token) + r"\b", strip_vn_accents(post.raw_caption))
+                            if re.search(r"\b" + re.escape(token) + r"\b", strip_vn_accents(room_caption))
                         ),
                         "",
                     )
@@ -475,8 +477,8 @@ class ZaloGroupWorker:
                         source_region=source_region,
                         region="Hà Nội" if zone == "ha_noi" else "Hồ Chí Minh",
                         district=district,
-                        exact_address=extract_address_line(post.raw_caption),
-                        price_vnd=parse_group_price(post.raw_caption),
+                        exact_address=extract_address_line(room_caption),
+                        price_vnd=parse_group_price(room_caption),
                         raw_caption=post.raw_caption,
                         spun_caption=caption,
                     )
